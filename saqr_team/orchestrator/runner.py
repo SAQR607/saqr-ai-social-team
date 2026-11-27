@@ -71,12 +71,18 @@ def run_one(task_type: str | None = None, *, db: Database | None = None) -> dict
 
 
 def run_batch(limit: int = 20, task_type: str | None = None, *, db: Database | None = None) -> dict[str, Any]:
-    """Drain the queue up to `limit` tasks. Used by the Actions jobs."""
+    """Drain the queue up to `limit` tasks. A task is executed at most once per batch -
+    immediate retries belong to the next run, so one bad task cannot spin this loop."""
     summary = {"done": 0, "failed": 0, "claimed": 0}
+    seen: set[str] = set()
     for _ in range(limit):
         outcome = run_one(task_type, db=db)
         if not outcome or outcome.get("claimed") is None:
             break
+        task_id = outcome["claimed"]
+        if task_id in seen:
+            break
+        seen.add(task_id)
         summary["claimed"] += 1
         summary["done" if outcome.get("status") == "done" else "failed"] += 1
     return summary

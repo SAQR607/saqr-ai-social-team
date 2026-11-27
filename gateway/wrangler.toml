@@ -1,0 +1,16 @@
+# Cloudflare Worker: receives Telegram updates and forwards them to GitHub Actions.
+# Free tier: 100,000 requests/day, no credit card.
+#
+# Secrets (wrangler secret put NAME):
+#   WEBHOOK_SECRET   - must match Telegram setWebhook secret_token
+#   OWNER_CHAT_ID    - ONLY this chat id may drive the organisation
+#   BOT_TOKEN        - used to acknowledge receipt instantly
+#   DISPATCH_TOKEN   - fine-grained PAT: Contents:read + Actions:write on this repo
+
+name = "saqr-telegram-gateway"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+REPO_OWNER = "SAQR607"
+REPO_NAME  = "saqr-ai-social-team"

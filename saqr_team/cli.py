@@ -90,6 +90,15 @@ def cmd_plan_sample(_args) -> int:
     return 0
 
 
+def cmd_telegram_handle(args) -> int:
+    from .bot.handler import main as telegram_main
+
+    payload = args.payload or sys.stdin.read()
+    result = telegram_main(payload, send=not args.no_send)
+    print(_json(result))
+    return 0 if result.get("status") in {"done", "duplicate"} else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     # Windows consoles default to cp1252 and crash on Arabic output
     for stream in (sys.stdout, sys.stderr):
@@ -118,11 +127,15 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("plan-sample", help="create one sample content item (smoke test)")
 
+    p = sub.add_parser("telegram-handle", help="execute one Telegram update from the gateway")
+    p.add_argument("--payload", default="", help="JSON update (or pipe on stdin)")
+    p.add_argument("--no-send", action="store_true", help="compute replies without calling Telegram")
+
     args = parser.parse_args(argv)
     handler = {
         "migrate": cmd_migrate, "health": cmd_health, "status": cmd_status,
         "mode": cmd_mode, "task-add": cmd_task_add, "task-run": cmd_task_run,
-        "plan-sample": cmd_plan_sample,
+        "plan-sample": cmd_plan_sample, "telegram-handle": cmd_telegram_handle,
     }[args.command]
     return handler(args)
 

@@ -1,0 +1,57 @@
+# Executes ONE Telegram update forwarded by the gateway (repository_dispatch).
+# Lightweight: no agents, no rendering. Heavy work is queued and picked up elsewhere.
+name: telegram-sync
+
+on:
+  repository_dispatch:
+    types: [telegram-update]
+  workflow_dispatch:
+    inputs:
+      update:
+        description: 'Raw Telegram update JSON (for testing without the gateway)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: telegram-sync
+  cancel-in-progress: false
+
+jobs:
+  handle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    env:
+      TZ_NAME: Africa/Cairo
+      SAQR_ENV: production
+      DB_URL: ${{ secrets.DB_URL || 'file:saqr.db' }}
+      DB_AUTH_TOKEN: ${{ secrets.DB_AUTH_TOKEN }}
+      LLM_PROVIDERS: ${{ secrets.LLM_PROVIDERS }}
+      LLM_GEMINI_BASE_URL: ${{ secrets.LLM_GEMINI_BASE_URL }}
+      LLM_GEMINI_API_KEY: ${{ secrets.LLM_GEMINI_API_KEY }}
+      LLM_GEMINI_MODEL: ${{ secrets.LLM_GEMINI_MODEL }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_OWNER_CHAT_ID: ${{ secrets.TELEGRAM_OWNER_CHAT_ID }}
+      PUBLISH_MODE: ${{ secrets.PUBLISH_MODE || 'C' }}
+      UPDATE_JSON: ${{ github.event.inputs.update != '' && github.event.inputs.update || toJSON(github.event.client_payload.update) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: install
+        run: pip install -r requirements.txt
+      - name: secrets are masked
+        run: echo "::add-mask::${TELEGRAM_BOT_TOKEN:-dummy}" ; echo "::add-mask::${DB_AUTH_TOKEN:-dummy}"
+      - name: migrate
+        run: python -m saqr_team.cli migrate
+      - name: warn when the database is not shared
+        run: |
+          if [ -z "$DB_AUTH_TOKEN" ]; then
+            echo "::warning::DB_AUTH_TOKEN missing - this run uses an ephemeral file database. State will NOT survive the next job. Add the Turso secrets to make approvals and content survive."
+          fi
+      - name: handle update
+        run: python -m saqr_team.cli telegram-handle --payload "$UPDATE_JSON"

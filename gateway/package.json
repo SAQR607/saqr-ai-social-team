@@ -1,0 +1,14 @@
+{
+  "name": "saqr-telegram-gateway",
+  "private": true,
+  "type": "module",
+  "description": "Thin Telegram webhook relay for the SAQR AI Social Team. Auth + forward to GitHub Actions. No agent logic, no database.",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "test": "node --test ./test/*.test.js"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
