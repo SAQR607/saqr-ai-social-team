@@ -1,0 +1,31 @@
+[project]
+name = "saqr-team"
+version = "0.1.0"
+description = "SAQR AI Social Media Team - autonomous multi-agent marketing system"
+requires-python = ">=3.12"
+dependencies = [
+  "pydantic>=2.11",
+  "httpx>=0.28",
+  "libsql>=0.5",
+  "aiogram>=3.15",
+  "feedparser>=6.0",
+  "tzdata>=2025.1",   # Africa/Cairo on Windows
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.9"]
+
+[project.scripts]
+saqr = "saqr_team.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+ignore = ["E501"]

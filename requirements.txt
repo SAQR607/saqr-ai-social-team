@@ -1,0 +1,13 @@
+# Locked production dependencies (Python 3.12, 2026-11-27).
+# Regenerate with:  .venv/Scripts/python -m pip freeze > requirements.txt
+aiogram==3.34.0
+feedparser==6.0.14
+httpx==0.29.0
+libsql==0.1.11
+pydantic==2.14.4
+pydantic_core==2.50.5
+tzdata==2026.6     # IANA timezones (Africa/Cairo) - required on Windows runners/dev
+
+# development / test (installed with requirements-dev.txt)
+# pytest==9.2.0
+# ruff==0.17.6

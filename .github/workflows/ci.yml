@@ -1,0 +1,40 @@
+# Static checks + unit tests. Every push / PR. Never publishes anything.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TZ_NAME: Africa/Cairo
+      DB_URL: file:ci.db
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: install
+        run: pip install -r requirements-dev.txt
+      - name: lint
+        run: ruff check saqr_team tests
+      - name: test
+        run: pytest -q
+      - name: cli smoke (migrate + queue + status)
+        run: |
+          python -m saqr_team.cli migrate
+          python -m saqr_team.cli task-add health_check
+          python -m saqr_team.cli task-run
+          python -m saqr_team.cli status

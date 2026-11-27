@@ -1,0 +1,39 @@
+# secrets & local env
+.env
+*.env
+!.env.example
+
+# python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# local data
+*.db
+*.db-journal
+*.sqlite
+saqr_local.db
+test.db
+
+# generated media / artifacts
+out/
+render/
+*.mp4
+*.wav
+*.srt.tmp
+assets/generated/
+node_modules/
+.wrangler/
+
+# editors / os
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
