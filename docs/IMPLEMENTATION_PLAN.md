@@ -118,16 +118,24 @@ saqr-ai-social-team/
 - **المرحلة 3 — مكتملة:** البنية التحتية (config, logging, DB, طابور, ماكينة الحالات, router, CLI)
   + 28 اختباراً + CI أخضر.
 - **المرحلة 4 — مكتملة:** بوابة تليجرام (Cloudflare Worker) + مُعالج الأوامر + workflow
-  telegram-sync + اختبارات البوابة وال أوامر + دليل docs/TELEGRAM_SETUP.md.
+  telegram-sync + دليل `docs/TELEGRAM_SETUP.md`.
 - **المرحلة 5 — مكتملة (الكود):**
   - 8 وكلاء وظيفيين في `saqr_team/agents/`: المدير التنفيذي، الاتجاهات والبحث، التحرير،
     فيسبوك، إنستغرام، الاستوديو الإبداعي، الإنتاج المرئي، التحليلات.
   - مخرجات منظمة بـ Pydantic لكل تواصل بين الوكلاء (`agents/schemas.py`).
-  - 7 خطوط أنابيب مسجَّلة وقابلة للاختبار في `orchestrator/pipelines.py`:
-    trend_scan, daily_plan, produce, design, render_video, analytics, director_message.
-  - 32 مهارة MIT مثبّتة في `.opencode/skills/` وتُحقن في موجّهات الوكلاء (اختيار ديناميكي).
-  - سلطة المدير التنفيذي مفروضة بالكود: أزرار البوابة فقط، و`/pause` يوقف كل خطوط الأنابيب.
+  - خطوط أنابيب مسجَّلة في `orchestrator/pipelines.py`: trend_scan, daily_plan, produce,
+    design, render_video, publish, analytics, director_message.
+  - 32 مهارة MIT مثبّتة في `.opencode/skills/` وتُحقن في موجّهات الوكلاء.
+  - سلطة المدير التنفيذي مفروضة بالكود، و`/pause` يوقف كل خطوط الأنابيب.
   - رسم PNG حقيقي RTL عبر HTML + Playwright (مُختبَر محلياً وفي CI، بلا أي API مدفوع).
   - فحص مباشر لجمع الاتجاهات: 105 عنصراً → 65 بعد التصفية → 12 مخزّناً في قاعدة البيانات.
-  - **الاختبارات:** 60 اختباراً تمر كلها + ruff نظيف.
-  - **المتبقي:** تشغيل حيّ `daily-plan` يحتاج مفتاح LLM (يُدخل في GitHub Secrets) — والمرحلة 6 (Meta).
+- **المرحلة 6 — مكتملة (الكود):**
+  - `saqr_team/platforms/graph.py`: عميل Graph API رسمي (بلا SDK خارجي، بلا تسريب توكن).
+  - `saqr_team/platforms/publish.py`: نشر فيسبوك (feed/photos) وإنستغرام (container → publish)
+    مع ثلاث درجات حماية: الحالة APPROVED/SCHEDULED فقط، مفتاح `dedupe_key` فريد، و`DRY_RUN=1`
+    افتراضياً (لا شيء يُرسل حتى يقرر المالك).
+  - `saqr_team/platforms/insights.py`: تقرأ مقاييس فقط من أعادتها Meta — ما لا يعود يُسجَّل كناقص.
+  - **المتطلبات:** `docs/META_SETUP.md` (خطوات التوكنات) و`docs/GITHUB_SECRETS.md` (كل المفاتيح).
+- **الاختبارات:** 74 اختباراً تمر كلها + `ruff` نظيف + CI أخضر (يشمل رسم PNG حقيقي على Linux).
+- **المتبقي:** المرحلة 7 (فيديو بـ lemo-opuscar + FFmpeg)، المرحلة 8 (E2E وسيناريوهات الفشل)،
+  المرحلة 9 (التشغيل الفعلي: مفتاح LLM + Turso + تفعيل `DRY_RUN=0`).
