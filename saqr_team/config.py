@@ -62,6 +62,11 @@ class Config:
         mode = _env("PUBLISH_MODE", "C").upper()
         self.publish_mode: str = mode if mode in {"A", "B", "C"} else "C"
 
+        # publishing is a dry run until the owner explicitly turns it off
+        self.dry_run: bool = _env("DRY_RUN", "1").lower() not in {"0", "false", "no"}
+        # public URL root for media (IG/FB photo+video URLs must be publicly reachable)
+        self.media_base_url = _env("MEDIA_BASE_URL").rstrip("/")
+
     # -- time ----------------------------------------------------------------
     def now(self) -> datetime:
         return datetime.now(self.tz)

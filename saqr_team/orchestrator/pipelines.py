@@ -225,8 +225,31 @@ def _render_video(task: dict[str, Any], queue: TaskQueue) -> dict[str, Any]:
     return {"job": str(job_path), **gate}
 
 # --------------------------------------------------------------------------- #
-# measurement
+# publishing + measurement
 # --------------------------------------------------------------------------- #
+@register("publish")
+def _publish(task: dict[str, Any], queue: TaskQueue) -> dict[str, Any]:
+    from ..platforms.publish import PublishError, publish
+
+    db = queue.db
+    payload = task.get("payload", {})
+    content_id = payload.get("content_id") or task.get("content_id")
+    item = ContentStore(db).get(content_id)
+    if not item:
+        raise KeyError(f"content item {content_id!r} not found")
+    platforms = payload.get("platforms") or targets_for(item)
+
+    results: list[dict[str, Any]] = []
+    for platform in platforms:
+        try:
+            results.append(publish(content_id, platform, db=db))
+        except PublishError as exc:  # report the refusal instead of retrying forever
+            event("publish.refused", content_id=content_id, platform=platform, error=str(exc)[:200])
+            results.append({"status": "refused", "platform": platform, "error": str(exc)})
+    event("pipeline.publish", content_id=content_id, results=[r["status"] for r in results])
+    return {"results": results}
+
+
 @register("analytics")
 def _analytics(task: dict[str, Any], queue: TaskQueue) -> dict[str, Any]:
     db = queue.db
