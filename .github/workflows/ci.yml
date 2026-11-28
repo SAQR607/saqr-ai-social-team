@@ -28,6 +28,11 @@ jobs:
           cache: pip
       - name: install
         run: pip install -r requirements-dev.txt
+      - name: install chromium + Arabic fonts (graphic render test)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-core fonts-noto-naskh-arabic
+          python -m playwright install --with-deps chromium
       - name: lint
         run: ruff check saqr_team tests
       - name: test

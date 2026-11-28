@@ -109,7 +109,8 @@ def test_unregistered_director_task_never_crashes_the_run(owner):
 
     outcome = run_one(db=owner)
     assert outcome["status"] in {"queued", "failed"}
-    assert "no handler" in outcome["error"]
+    # the handler now exists; without an LLM key it parks with a clear reason
+    assert any(token in outcome["error"] for token in ("no handler", "no LLM provider"))
     assert TaskQueue(owner).active() or TaskQueue(owner).recent_errors()
 
 

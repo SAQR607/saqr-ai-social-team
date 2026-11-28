@@ -37,6 +37,8 @@ def _health_check(task: dict[str, Any], queue: TaskQueue) -> dict[str, Any]:
 
 def run_one(task_type: str | None = None, *, db: Database | None = None) -> dict[str, Any] | None:
     """Claim and execute exactly one task. Returns a result summary or None."""
+    from . import pipelines  # noqa: F401  - importing registers every agent handler
+
     db = db or get_db()
     queue = TaskQueue(db)
     task = queue.claim(task_type)

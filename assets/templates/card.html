@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<style>
+  /* Saqr7 design tokens - edit this file to rebrand every graphic at once */
+  :root{
+    --bg:#0B1220; --panel:#131C2E; --ink:#F5F7FA; --muted:#93A1B8;
+    --accent:#2ED3A7; --accent-2:#5B8CFF; --line:#24304A;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:${width}px;height:${height}px}
+  body{
+    background:linear-gradient(160deg,var(--bg),#0E1730 60%,#0A1122);
+    color:var(--ink);
+    font-family:"Noto Kufi Arabic","Noto Sans Arabic","Cairo","Segoe UI",Tahoma,sans-serif;
+    display:flex;flex-direction:column;justify-content:space-between;
+    padding:${pad}px;overflow:hidden;
+  }
+  header{display:flex;justify-content:space-between;align-items:center;
+    border-bottom:2px solid var(--line);padding-bottom:${gap}px}
+  .brand{font-size:${fs_brand}px;font-weight:700;color:var(--accent);letter-spacing:.5px}
+  .pillar{font-size:${fs_small}px;color:var(--muted);border:1px solid var(--line);
+    border-radius:999px;padding:6px 16px}
+  h1{font-size:${fs_h1}px;line-height:1.35;font-weight:800;margin-top:${gap}px}
+  .rule{height:5px;width:120px;background:var(--accent);border-radius:99px;margin:${gap}px 0}
+  ul{list-style:none;display:flex;flex-direction:column;gap:${item_gap}px}
+  li{font-size:${fs_body}px;line-height:1.7;background:var(--panel);
+    border:1px solid var(--line);border-right:6px solid var(--accent);
+    border-radius:14px;padding:14px 18px}
+  footer{display:flex;justify-content:space-between;align-items:flex-end;
+    border-top:2px solid var(--line);padding-top:${gap}px;color:var(--muted);font-size:${fs_small}px}
+  .cta{color:var(--ink);font-weight:700}
+  .foot-brand{font-weight:800;color:var(--accent);font-size:${fs_small}px}
+</style>
+</head>
+<body>
+  <header>
+    <div class="brand">SAQR7</div>
+    <div class="pillar">${pillar}</div>
+  </header>
+
+  <main>
+    <h1>${headline}</h1>
+    <div class="rule"></div>
+    <ul>${bullets}</ul>
+  </main>
+
+  <footer>
+    <div class="cta">${cta}</div>
+    <div class="foot-brand">saqr7.tech</div>
+  </footer>
+</body>
+</html>

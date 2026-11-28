@@ -4,6 +4,7 @@ aiogram==3.34.0
 feedparser==6.0.14
 httpx==0.29.0
 libsql==0.1.11
+playwright==1.65.2     # headless Chromium for graphics (free, no image API)
 pydantic==2.14.4
 pydantic_core==2.50.5
 tzdata==2026.6     # IANA timezones (Africa/Cairo) - required on Windows runners/dev

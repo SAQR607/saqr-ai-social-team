@@ -28,6 +28,7 @@ render/
 *.wav
 *.srt.tmp
 assets/generated/
+video/jobs/
 node_modules/
 .wrangler/
 

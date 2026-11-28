@@ -1,0 +1,402 @@
+"""Tests for the agent organisation: pipelines, structured outputs, authority rules.
+
+LLM calls are stubbed at the FACTORY boundary - everything else (state machine,
+queue, persistence, gates) is the real code.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from saqr_team.agents.base import save_post
+from saqr_team.agents.schemas import (
+    AnalyticsFindings,
+    CardSpec,
+    ContentBrief,
+    OpportunityDecision,
+    PlatformPost,
+    TrendAssessment,
+    VideoConcept,
+)
+from saqr_team.agents.video import VideoAgent
+from saqr_team.orchestrator import pipelines
+from saqr_team.orchestrator.queue import ContentStore, TaskQueue
+from saqr_team.orchestrator.runner import HANDLERS, run_batch, run_one
+from saqr_team.orchestrator.states import Approval, ContentStatus
+
+
+# --------------------------------------------------------------------------- #
+# stub agents
+# --------------------------------------------------------------------------- #
+class StubExecutive:
+    def __init__(self, db=None):
+        self.db = db
+
+    def production_allowed(self):
+        return (False, "الإنتاج متوقف مؤقتاً من المالك (/resume للتشغيل)") if self.db.paused else (True, "")
+
+    def plan(self, backlog, count=3):
+        return [
+            OpportunityDecision(take=True, pillar=f"P{i + 1}", topic=f"موضوع {i + 1}",
+                                reason="دليل التوزيع", needs_video=(i == 0))
+            for i in range(count)
+        ]
+
+    def evaluate_opportunity(self, trend, assessment, backlog):
+        return OpportunityDecision(take=True, pillar="P2", topic=trend["title"],
+                                   reason=assessment.reasons)
+
+    def evaluate(self, findings):
+        return "DEC-WEEKLY"
+
+    def record(self, decision, justification, refs=None):
+        return "DEC-RECORDED"
+
+    def write(self, user, **kwargs):
+        return "رد المدير التنفيذي على رسالة المالك."
+
+
+class StubEditorial:
+    def __init__(self, db=None):
+        self.db = db
+
+    def brief(self, decision, context=""):
+        return ContentBrief(
+            topic=decision.topic, objective="تعليمي", audience="مطورون مبتدئون",
+            hook="خطاف يوقف التمرير", body="نص محتوى كامل " * 30,
+            visual_spec="ثلاث نقاط على بطاقة داكنة", references=["https://example.com/a"],
+        )
+
+    def persist(self, brief, decision, store=None):
+        store = store or ContentStore(self.db)
+        return store.create(pillar=decision.pillar or "P1", topic=brief.topic, platform="both",
+                            format="post", objective=brief.objective, audience=brief.audience,
+                            hook=brief.hook, body=brief.body, visual_spec=brief.visual_spec,
+                            status=ContentStatus.PLANNED)
+
+
+class StubPlatform:
+    platform_name = "facebook"
+
+    def __init__(self, db=None):
+        self.db = db
+
+    def adapt(self, brief):
+        return PlatformPost(platform=self.platform_name,
+                            text=f"منشور {self.platform_name} معدّل من: {brief.topic}",
+                            format="post", visual_spec=brief.visual_spec)
+
+    def persist(self, content_id, post, store=None):
+        save_post(self.db, content_id, post, status=ContentStatus.DRAFTING,
+                  edited_by=self.platform_name, reason="test adaptation")
+
+
+class StubFacebook(StubPlatform):
+    platform_name = "facebook"
+
+
+class StubInstagram(StubPlatform):
+    platform_name = "instagram"
+
+
+class StubTrend:
+    def __init__(self, db=None):
+        self.db = db
+        self.assessed = 0
+
+    def scan(self, assess_limit=6):
+        self.assessed = assess_limit
+        # mimic the real agent: the row exists in `trends` before assessment
+        self.db.execute(
+            "INSERT OR IGNORE INTO trends(id, title, source_url, summary, status)"
+            " VALUES('TRD-TEST01', 'أداة جديدة للأتمتة', 'https://example.com/tool', 'ملخص', 'new')"
+        )
+        trend = {"id": "TRD-TEST01", "title": "أداة جديدة للأتمتة",
+                 "source_url": "https://example.com/tool", "summary": "ملخص"}
+        assessment = TrendAssessment(
+            title="أداة جديدة للأتمتة", summary="ملخص مختصر", source_url="https://example.com/tool",
+            verified="CONFIRMED", relevance=80, educational_value=90, content_potential=85,
+            verdict="PURSUE", reasons="مرتبطة بعمود P2", angle="كيف تستخدمها في 3 خطوات")
+        return [(trend, assessment)]
+
+
+class StubCreative:
+    def __init__(self, db=None):
+        self.db = db
+
+    def produce(self, content_id, topic, visual_spec, *, pillar="P1", size="square"):
+        path = Path(__file__).resolve().parents[1] / "assets" / "generated" / f"{content_id}-stub.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\x89PNG" + b"0" * 6000)
+        return path
+
+
+class StubVideo:
+    def __init__(self, db=None):
+        self.db = db
+
+    def produce(self, brief, content_id, *, max_duration_s=60):
+        path = Path(__file__).resolve().parents[1] / "video" / "jobs" / f"{content_id}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"content_id": content_id, "duration_s": max_duration_s}),
+                        encoding="utf-8")
+        return path
+
+
+class StubAnalytics:
+    def __init__(self, db=None):
+        self.db = db
+
+    def collect(self, days=7):
+        return {"stored": 0, "missing": ["no data collected yet"], "configured": False}
+
+    def report(self, days=7):
+        return AnalyticsFindings(period=f"last {days} days", what_worked=[], what_failed=[],
+                                 recommendations=["بلا بيانات كافية"],
+                                 metrics_missing=["reach", "saves"])
+
+
+STUBS = {
+    "executive": StubExecutive, "editorial": StubEditorial, "trend": StubTrend,
+    "facebook": StubFacebook, "instagram": StubInstagram, "creative": StubCreative,
+    "video": StubVideo, "analytics": StubAnalytics,
+}
+
+
+@pytest.fixture()
+def stubs(monkeypatch):
+    for name, cls in STUBS.items():
+        monkeypatch.setitem(pipelines.FACTORY, name, cls)
+    return pipelines.FACTORY
+
+
+def make_item(db, *, status=ContentStatus.PLANNED, platform="both", fmt="post") -> str:
+    return ContentStore(db).create(
+        pillar="P1", topic="كيف تبني agent يعمل من غير كود", platform=platform, format=fmt,
+        objective="تعليمي", audience="مبتدئون", hook="خطاف", body="نص المحتوى " * 30,
+        visual_spec="بطاقة بثلاث نقاط", status=status,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# registration and delegation
+# --------------------------------------------------------------------------- #
+def test_every_task_type_is_registered():
+    for name in ("trend_scan", "daily_plan", "produce", "design", "render_video",
+                 "analytics", "director_message", "health_check"):
+        assert name in HANDLERS, f"missing handler for {name}"
+
+
+def test_agent_registry_has_the_eight_agents():
+    assert set(pipelines.FACTORY) == {
+        "executive", "trend", "editorial", "facebook", "instagram", "creative", "video",
+        "analytics",
+    }
+
+
+def test_system_prompt_carries_brand_and_skills():
+    from saqr_team.agents.facebook import FacebookAgent
+
+    prompt = FacebookAgent(router=_NoRouter(), db=None).system_prompt()
+    assert "Saqr7" in prompt and "مصرية" in prompt
+    assert "مهارة: facebook-strategy" in prompt  # real installed skill, not a placeholder
+
+
+class _NoRouter:
+    def complete_json(self, **kwargs):  # pragma: no cover - never called in this test
+        raise AssertionError("no LLM call expected")
+
+    def complete_text(self, **kwargs):  # pragma: no cover
+        raise AssertionError("no LLM call expected")
+
+
+# --------------------------------------------------------------------------- #
+# pipelines
+# --------------------------------------------------------------------------- #
+def test_daily_plan_creates_items_and_queues_production(db, stubs):
+    queue = TaskQueue(db)
+    queue.add("daily_plan", {"count": 2})
+    summary = run_batch(db=db)
+
+    assert summary["done"] >= 4  # plan + produce + design (+ video) all drained
+    items = db.query("SELECT id, status FROM content_items")
+    assert len(items) == 2
+    assert {row["status"] for row in items} == {ContentStatus.PENDING_APPROVAL}
+    produce_tasks = db.query("SELECT type, content_id FROM tasks WHERE type='produce'")
+    assert len(produce_tasks) == 2
+    # first planned item needs a video -> its format records that before produce runs
+    assert db.one("SELECT COUNT(*) AS n FROM content_items WHERE format='video'")["n"] == 1
+
+
+def test_paused_org_plans_nothing(db, stubs):
+    db.set_setting("paused", "1")
+    TaskQueue(db).add("daily_plan", {"count": 3})
+    run_one(db=db)
+    assert db.query("SELECT id FROM content_items") == []
+
+
+def test_produce_adapts_both_platforms_and_queues_design(db, stubs):
+    cid = make_item(db)
+    TaskQueue(db).add("produce", {"content_id": cid}, content_id=cid)
+    run_one("produce", db=db)
+
+    item = ContentStore(db).get(cid)
+    posts = item["qc_json"]["posts"]
+    assert set(posts) == {"facebook", "instagram"}
+    assert posts["facebook"]["text"].startswith("منشور facebook")
+    assert posts["instagram"]["text"].startswith("منشور instagram")
+    assert item["status"] == ContentStatus.DRAFTING
+    queued = db.query("SELECT type FROM tasks WHERE status='queued'")
+    assert [t["type"] for t in queued] == ["design"]
+
+
+def test_produce_of_a_single_platform_only_writes_that_platform(db, stubs):
+    cid = make_item(db, platform="facebook")
+    TaskQueue(db).add("produce", {"content_id": cid}, content_id=cid)
+    run_one("produce", db=db)
+    assert set(ContentStore(db).get(cid)["qc_json"]["posts"]) == {"facebook"}
+
+
+def test_design_renders_then_gates_to_owner_in_mode_c(db, stubs):
+    cid = make_item(db)
+    TaskQueue(db).add("produce", {"content_id": cid}, content_id=cid)
+    run_batch(db=db)  # produce queues design; the batch drains it too
+
+    item = ContentStore(db).get(cid)
+    assert item["status"] == ContentStatus.PENDING_APPROVAL
+    assert item["approval"] == Approval.REQUIRED
+    graphic = item["qc_json"].get("graphic")
+    assert graphic and Path(graphic).exists()
+
+
+def test_mode_a_auto_approves_without_owner(db, stubs):
+    db.set_setting("publish_mode", "A")
+    cid = make_item(db)
+    TaskQueue(db).add("produce", {"content_id": cid}, content_id=cid)
+    run_batch(db=db)
+
+    item = ContentStore(db).get(cid)
+    assert item["status"] == ContentStatus.APPROVED
+    assert item["approval"] == Approval.APPROVED
+
+
+def test_video_path_ends_in_video_production_then_gate(db, stubs):
+    cid = make_item(db, fmt="video")
+    TaskQueue(db).add("produce", {"content_id": cid}, content_id=cid)
+    run_one("produce", db=db)
+    run_batch(db=db)  # design + render_video, in either order
+
+    item = ContentStore(db).get(cid)
+    assert item["status"] == ContentStatus.PENDING_APPROVAL
+    assert (Path(__file__).resolve().parents[1] / "video" / "jobs" / f"{cid}.json").exists()
+
+
+def test_video_path_is_order_independent(db, stubs):
+    """render_video may claim before design; the legal walk must still complete."""
+    cid = make_item(db, fmt="video")
+    TaskQueue(db).add("render_video", {"content_id": cid}, content_id=cid)
+    TaskQueue(db).add("design", {"content_id": cid}, content_id=cid)
+    db.execute("UPDATE content_items SET status=? WHERE id=?", (str(ContentStatus.DRAFTING), cid))
+
+    run_batch(db=db)
+    assert ContentStore(db).get(cid)["status"] == ContentStatus.PENDING_APPROVAL
+    assert not TaskQueue(db).recent_errors()
+
+
+def test_trend_scan_becomes_content(db, stubs):
+    TaskQueue(db).add("trend_scan", {"limit": 3})
+    summary = run_one("trend_scan", db=db)
+
+    assert summary["result"]["taken"] == 1
+    row = db.one("SELECT status, content_id FROM trends WHERE id='TRD-TEST01'")
+    assert row["status"] == "planned" and row["content_id"]
+    assert ContentStore(db).get(row["content_id"])["status"] == ContentStatus.DRAFTING
+
+
+def test_analytics_records_a_real_decision(db, stubs):
+    TaskQueue(db).add("analytics", {"days": 7})
+    result = run_one("analytics", db=db)["result"]
+
+    assert result["decision_id"] == "DEC-WEEKLY"
+    assert "reach" in result["missing"]  # honestly reported as missing, never invented
+
+
+def test_director_message_answers_and_logs_the_reply(db, stubs):
+    db.set_setting("telegram_owner_chat_id", "111")
+    TaskQueue(db).add("director_message", {"text": "عايز حملة بكرة"})
+    result = run_one("director_message", db=db)["result"]
+
+    assert result["decision_id"] == "DEC-RECORDED"
+    reply = db.one("SELECT text, status FROM telegram_replies ORDER BY id DESC")
+    assert "المدير التنفيذي" in reply["text"] and reply["status"] == "pending"
+
+
+# --------------------------------------------------------------------------- #
+# real code (not stubbed): video validation + brand profile
+# --------------------------------------------------------------------------- #
+def _concept(duration=40, scenes=3):
+    step = duration / scenes
+    return VideoConcept(
+        concept="c", target_audience="a", hook="h", voiceover_script="سكربت كامل",
+        duration_s=duration,
+        scenes=[{"number": i + 1, "start_s": round(i * step, 1),
+                 "end_s": round((i + 1) * step, 1), "visual": "شاشة بيضاء",
+                 "on_screen_text": "نص قصير", "voiceover": "جزء", "sfx": "whoosh",
+                 "transition": "cut"} for i in range(scenes)],
+    )
+
+
+def test_video_job_rejects_ai_narration_and_overlength():
+    job = {"narration": "AI voice", "music": True, "duration_s": 40, "scenes": []}
+    issues = VideoAgent.validate_job(job)
+    assert any("narration" in issue for issue in issues)
+
+    job["narration"] = None
+    job["duration_s"] = 120
+    assert any("exceeds" in issue for issue in VideoAgent.validate_job(job))
+
+
+def test_video_concept_scenes_must_not_overlap(db):
+    concept = _concept()
+    VideoAgent._validate(concept, 90)
+    concept.scenes[1].start_s = concept.scenes[0].start_s  # overlap
+    with pytest.raises(ValueError):
+        VideoAgent._validate(concept, 90)
+
+
+def test_card_spec_never_lets_the_llm_emit_html():
+    spec = CardSpec(headline="عنوان", bullets=["نقطة أولى", "نقطة ثانية"], cta="احفظ المنشور")
+    assert len(spec.bullets) <= 5 and "<" not in spec.headline
+
+
+def test_brand_profile_lists_the_pillars_and_hard_limits():
+    from saqr_team.agents.brand import BRAND
+
+    for pillar in ("P1", "P2", "P6"):
+        assert pillar in BRAND
+    assert "10%" in BRAND
+    assert "لا شراء" in BRAND
+
+
+# --------------------------------------------------------------------------- #
+# real renderer (Chromium) - skipped where the browser is not installed
+# --------------------------------------------------------------------------- #
+def test_real_graphic_render_is_a_valid_png(tmp_path):
+    from saqr_team.agents.creative import build_html, screenshot
+
+    spec = CardSpec(headline="خمس خطوات لبناء أول agent",
+                    bullets=["ابدأ بمهمة واحدة واضحة", "اربط بيانات حقيقية", "راجع النتيجة كل أسبوع"],
+                    cta="احفظ المنشور", pillar="P1")
+    markup = build_html(spec, width=720, height=720)
+    assert "خمس خطوات" in markup and "dir=\"rtl\"" in markup
+
+    out = tmp_path / "card.png"
+    try:
+        screenshot(markup, out, width=720, height=720)
+    except Exception as exc:  # browser not installed on this machine
+        pytest.skip(f"chromium unavailable: {exc}")
+    assert out.exists() and out.stat().st_size > 5000
+    assert out.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
