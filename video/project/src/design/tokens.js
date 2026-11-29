@@ -1,9 +1,15 @@
 // SAQR Dark Systems Explainer — design tokens (single source for colors/typography roles)
+// Palette: docs/BRAND_VISUAL_IDENTITY.md — only these 7 colours exist.
+const tint = (hex, k) => '#' + [1, 3, 5].map(i => {
+  const c = parseInt(hex.substr(i, 2), 16);
+  return Math.round(c + (255 - c) * k).toString(16).padStart(2, '0');
+}).join('').toUpperCase();
+
 export const C = {
   bg: '#05080F',
   navy: '#0A1224',
   panel: '#171E2C',
-  panelHi: '#1D2536',
+  panelHi: tint('#171E2C', 0.05), // active-surface tint of the panel, not a new colour
   line: 'rgba(107,125,156,0.25)',
   lineSolid: '#6B7D9C',
   text: '#EEF2F6',

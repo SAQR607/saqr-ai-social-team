@@ -3,17 +3,18 @@
 <head>
 <meta charset="utf-8">
 <style>
-  /* Saqr7 design tokens - edit this file to rebrand every graphic at once */
+  /* Saqr7 design tokens - the official palette (docs/BRAND_VISUAL_IDENTITY.md) */
   :root{
-    --bg:#0B1220; --panel:#131C2E; --ink:#F5F7FA; --muted:#93A1B8;
-    --accent:#2ED3A7; --accent-2:#5B8CFF; --line:#24304A;
+    --bg:#05080F; --navy:#0A1224; --panel:#171E2C;
+    --ink:#EEF2F6; --muted:#6B7D9C;
+    --accent:#E1A714; --accent-2:#F4BD39; --line:rgba(107,125,156,.35);
   }
   *{box-sizing:border-box;margin:0;padding:0}
   html,body{width:${width}px;height:${height}px}
   body{
-    background:linear-gradient(160deg,var(--bg),#0E1730 60%,#0A1122);
+    background:linear-gradient(160deg,var(--navy),var(--bg) 60%); /* only gradient the brand allows */
     color:var(--ink);
-    font-family:"Noto Kufi Arabic","Noto Sans Arabic","Cairo","Segoe UI",Tahoma,sans-serif;
+    font-family:"IBM Plex Sans Arabic","Noto Kufi Arabic","Noto Sans Arabic","Cairo","Segoe UI",Tahoma,sans-serif;
     display:flex;flex-direction:column;justify-content:space-between;
     padding:${pad}px;overflow:hidden;
   }
