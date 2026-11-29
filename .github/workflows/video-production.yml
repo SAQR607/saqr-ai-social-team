@@ -1,0 +1,232 @@
+# Cloud video production - the ONLY place rendering happens (never a personal PC, never scheduled).
+# Triggered by the render_video pipeline (repository_dispatch) with the full job payload
+# (script + storyboard from the Video Agent), or manually with a stored job file.
+# Flow: resolve job -> preflight manifest -> per-scene render -> assemble -> audio mix
+#       -> validate -> artifact + GitHub release (persistent storage) -> DB status -> Telegram.
+name: video-production
+
+on:
+  repository_dispatch:
+    types: [video-production]
+  workflow_dispatch:
+    inputs:
+      content_id:
+        description: 'Re-render a stored job file: video/jobs/<content_id>.json'
+        required: false
+        type: string
+      job_json:
+        description: 'Raw job JSON (ad-hoc / testing only)'
+        required: false
+        type: string
+
+permissions:
+  contents: write # create the release that stores the finished video
+
+concurrency:
+  group: video-production
+  cancel-in-progress: false
+
+env:
+  LEMO_REF: 3a7132b996be0241c1ea0ab180d519f06e6f10b6 # lemo-opuscar MIT code (docs/media have their own licenses - never committed here)
+  DB_URL: ${{ secrets.DB_URL }}
+  DB_AUTH_TOKEN: ${{ secrets.DB_AUTH_TOKEN }}
+  TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+  TELEGRAM_OWNER_CHAT_ID: ${{ secrets.TELEGRAM_OWNER_CHAT_ID }}
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04 # 4 CPU / 16 GB, no GPU - software rendering (SwiftShader)
+    timeout-minutes: 340 # job cap is 6 h
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # ---- resolve the job payload: dispatch (pipeline) > raw input > stored job file ----
+      - name: resolve job
+        id: job
+        env:
+          DISPATCH_JOB: ${{ github.event.client_payload.job }}
+          DISPATCH_ID: ${{ github.event.client_payload.content_id }}
+          INPUT_ID: ${{ inputs.content_id }}
+          INPUT_JOB: ${{ inputs.job_json }}
+        run: |
+          python - <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+          raw = os.environ.get("DISPATCH_JOB") or os.environ.get("INPUT_JOB") or ""
+          cid = os.environ.get("DISPATCH_ID") or os.environ.get("INPUT_ID") or ""
+          if raw:
+              job = json.loads(raw)
+          elif cid:
+              p = Path(f"video/jobs/{cid}.json")
+              if not p.exists():
+                  sys.exit(f"no stored job file: {p}")
+              job = json.loads(p.read_text(encoding="utf-8"))
+          else:
+              sys.exit("no job payload (dispatch client_payload.job, input job_json or input content_id)")
+          cid = job.get("content_id") or cid
+          if not re.fullmatch(r"CNT-[A-Za-z0-9_-]+", cid or ""):
+              sys.exit(f"bad content_id: {cid!r}")
+          job["content_id"] = cid
+          Path("out").mkdir(exist_ok=True)
+          Path("out/job.json").write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"content_id={cid}\nduration_s={job.get('duration_s', 0)}\n")
+          print(f"job resolved: {cid} ({job.get('duration_s')}s, {len(job.get('scenes') or [])} scenes)")
+          PY
+
+      - name: install (python)
+        run: pip install -r requirements.txt numpy
+
+      # ---- preflight: validate the job and build the manifest BEFORE render minutes ----
+      - name: build manifest
+        run: python scripts/build_film.py --job out/job.json --out video/project/src/manifest.json
+
+      # static FFmpeg 7+ (never the distro package - its version moves with the image)
+      - name: ffmpeg (static, 7+)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/ff.tar.xz" https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
+          mkdir -p "$RUNNER_TEMP/ffmpeg"
+          tar -xf "$RUNNER_TEMP/ff.tar.xz" -C "$RUNNER_TEMP/ffmpeg" --strip-components=1
+          echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
+          v=$("$RUNNER_TEMP/ffmpeg/ffmpeg" -version | head -1)
+          major=$(echo "$v" | sed -n 's/^ffmpeg version \([0-9]*\).*/\1/p')
+          [ "${major:-0}" -ge 7 ] || { echo "::error::need FFmpeg 7+, got: $v"; exit 1; }
+
+      # pinned lemo-opuscar toolkit (MIT) + its 2-line screenshot-timeout patch
+      - name: toolkit (lemo-opuscar)
+        run: |
+          set -euo pipefail
+          git clone --quiet https://github.com/lemomo-ai/lemo-opuscar.git "$RUNNER_TEMP/lemo-opuscar"
+          git -C "$RUNNER_TEMP/lemo-opuscar" checkout --quiet "$LEMO_REF"
+          git -C "$RUNNER_TEMP/lemo-opuscar" apply "$GITHUB_WORKSPACE/scripts/patches/screenshot-timeout.patch"
+          npm install --quiet --prefix "$RUNNER_TEMP/lemo-opuscar"
+          node "$RUNNER_TEMP/lemo-opuscar/node_modules/playwright-core/cli.js" install chromium-headless-shell
+          echo "LEM=$RUNNER_TEMP/lemo-opuscar" >> "$GITHUB_ENV"
+
+      - name: validate (reading time in a real browser)
+        run: node "$LEM/core/render/readcheck.mjs" "$GITHUB_WORKSPACE/video/project" --size 1080x1920 --pad 1 --latin-cps 14
+
+      # ---- segmented render: one segment per manifest scene (successful segments survive a failure) ----
+      - name: render segments
+        run: |
+          set -uo pipefail
+          N=$(jq '.scenes | length' video/project/src/manifest.json)
+          echo "rendering $N scenes"
+          fail=0
+          for n in $(seq 1 "$N"); do
+            node "$LEM/core/render/video.mjs" "$GITHUB_WORKSPACE/video/project" --fps 30 --size 1080x1920 --workers 2 \
+              --q "scene=$n" --out "out/seg/scene_$n.mp4" || { echo "::error::scene $n segment failed (kept if rendered)"; fail=1; }
+          done
+          [ "$fail" -eq 0 ] || { echo "::error::some segments failed - successful ones are uploaded below"; exit 1; }
+
+      - name: assemble picture
+        run: |
+          set -euo pipefail
+          N=$(jq '.scenes | length' video/project/src/manifest.json)
+          F=$(jq '(.dur * .fps | round)' video/project/src/manifest.json)
+          DUR=$(jq -r '.dur' video/project/src/manifest.json)
+          ins=""; fc=""
+          for n in $(seq 1 "$N"); do
+            i=$((n-1)); ins="$ins -i out/seg/scene_$n.mp4"
+            if [ "$n" -eq 1 ]; then fc="$fc[$i:v]null[o0];"
+            else fc="$fc[$i:v]trim=start_frame=6,setpts=PTS-STARTPTS[o$i];" # drop the duplicated 0.2 s crossfade
+            fi
+          done
+          refs=""; for n in $(seq 1 "$N"); do refs="$refs[o$((n-1))]"; done
+          ffmpeg -y -loglevel error $ins -filter_complex "${fc}${refs}concat=n=$N:v=1:a=0[v]" \
+            -map "[v]" -r 30 -c:v libx264 -preset slow -crf 17 -pix_fmt yuv420p out/picture.mp4
+          frames=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 out/picture.mp4)
+          dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 out/picture.mp4)
+          echo "frames=$frames (want $F) duration=$dur (want $DUR)"
+          [ "$frames" = "$F" ] || { echo "::error::frame count $frames != manifest $F"; exit 1; }
+          [ "$(awk -v a="$dur" -v b="$DUR" 'BEGIN{d=a-b; if(d<0)d=-d; print (d<0.1)}')" = 1 ] || { echo "::error::duration $dur != manifest $DUR"; exit 1; }
+          echo "DUR=$DUR" >> "$GITHUB_ENV"
+
+      # ---- audio: procedural stems from the job, + owner VO when recorded (voiceover/<id>.wav) ----
+      - name: audio (stems + mix)
+        run: |
+          set -euo pipefail
+          mkdir -p out/delivery
+          python scripts/audio.py stems --job out/job.json --out-dir out/audio
+          VO="voiceover/${{ steps.job.outputs.content_id }}.wav"
+          if [ -f "$VO" ]; then echo "voice-over found: $VO"; else echo "no voice-over yet - mixing music + sfx only"; VO=""; fi
+          python scripts/audio.py mix --video out/picture.mp4 --stems out/audio ${VO:+--vo "$VO"} \
+            --duration "$DUR" --out "out/delivery/${{ steps.job.outputs.content_id }}.mp4"
+
+      - name: delivery package
+        run: |
+          set -euo pipefail
+          CID="${{ steps.job.outputs.content_id }}"
+          cp out/job.json "out/delivery/$CID.job.json"
+          [ -f "video/jobs/$CID.storyboard.md" ] && cp "video/jobs/$CID.storyboard.md" "out/delivery/" || true
+          jq '{voiceover_cues: .voiceover_cues, scenes: [.scenes[] | {number, start_s, end_s, sfx}]}' out/job.json \
+            > "out/delivery/$CID.cues.json"  # timing markers: the owner records the VO against these
+          (cd out/delivery && ls | grep -v '^SHA256SUMS$' | xargs sha256sum > SHA256SUMS)
+          ls -la out/delivery
+
+      # ---- storage: artifact (short) + GitHub release asset (persistent) ----
+      - name: upload delivery (this run)
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: video-${{ steps.job.outputs.content_id }}
+          path: out/delivery/**
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: upload segments (failure only)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: video-segments-partial
+          path: out/seg/**
+          retention-days: 3
+          if-no-files-found: warn
+
+      - name: release (persistent storage)
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          CID="${{ steps.job.outputs.content_id }}"
+          tag="video-$CID"
+          gh release create "$tag" out/delivery/* \
+            --title "video $CID" \
+            --notes "Rendered by video-production.yml run ${{ github.run_id }}" \
+          || gh release upload "$tag" out/delivery/* --clobber
+
+      # ---- status back to the organisation (best effort: never turns a good render red) ----
+      - name: record status
+        if: always()
+        run: python scripts/render_status.py --content-id "${{ steps.job.outputs.content_id }}" \
+               --artifact "video-${{ steps.job.outputs.content_id }}" \
+               --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+               --duration-s "${{ steps.job.outputs.duration_s }}"
+
+      - name: telegram notification
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          CID="${{ steps.job.outputs.content_id }}"
+          if [ "${{ job.status }}" = "success" ]; then
+            MSG="✅ <b>فيديو جاهز: $CID</b>%0Aمدته ${{ steps.job.outputs.duration_s }}s%0Aartifact: video-$CID%0ARun: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          else
+            MSG="❌ <b>فشل render الفيديو: $CID</b>%0ARun: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          fi
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_OWNER_CHAT_ID" ]; then
+            curl -fsS "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
+              --data-urlencode "chat_id=$TELEGRAM_OWNER_CHAT_ID" \
+              --data-urlencode "text=$MSG" --data-urlencode "parse_mode=HTML" || echo "::warning::telegram notify failed"
+          else
+            echo "telegram not configured - notification skipped"
+          fi

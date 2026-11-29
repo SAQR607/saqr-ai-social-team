@@ -18,6 +18,21 @@ from .schemas import ContentBrief, VideoConcept
 
 JOBS_DIR = Path(__file__).resolve().parents[2] / "video" / "jobs"
 MAX_DURATION_S = 90
+MIN_SCENES, MAX_SCENES = 4, 7
+AR_CPS = 14            # Arabic reading pace used by every pacing check (chars/second)
+TEXT_PAD_S = 0.6       # extra hold beyond raw reading time
+# build_film.py shows a text from t0+0.4 to t1-0.1 -> a scene must be this much longer than the reading time
+TEXT_WINDOW_OVERHEAD_S = 0.5
+
+
+def pacing_issue(text: str, scene_duration_s: float) -> str:
+    """None when the on-screen text can be read inside the scene window."""
+    if not text.strip():
+        return ""
+    chars = len("".join(text.split()))
+    need = chars / AR_CPS + TEXT_PAD_S + TEXT_WINDOW_OVERHEAD_S
+    return (f"on-screen text ({chars} chars) needs {need:.1f}s but the scene is "
+            f"{scene_duration_s:.1f}s") if scene_duration_s + 1e-9 < need else ""
 
 
 class VideoAgent(Agent):
@@ -42,7 +57,10 @@ class VideoAgent(Agent):
             "- كل scene: visual وصفه مرئي قابل للتنفيذ (أشكال، حركة، نص على الشاشة قصير ≤ 45 حرف)، "
             "voiceover الجزء المسموع خلاله، sfx من: whoosh, pop, tick, whoosh-reverse, riser, none، "
             "transition من: crossfade, cut, wipe.\n"
-            "- on_screen_text: العربية فقط، بلا حروف لاتينية إلا المصطلحات التقنية.\n"
+            "- layout: قالب الرسم cloud renderer — hook (المشهد الأول)، flow (مخطط مراحل)، "
+            "cards (بطاقات)، outro (الختام). اتركه فارغاً وسيختاره النظام حيث لا تحتاج قراراً.\n"
+            "- on_screen_text: العربية فقط، بلا حروف لاتينية إلا المصطلحات التقنية، "
+            "ومدة المشهد يجب أن تكفي قراءتها (14 حرف/ثانية).\n"
             "- hook أول 3 ثوانٍ: إما سؤال أو وعد محدد أو رقم حقيقي.",
             VideoConcept,
             temperature=0.7,
@@ -56,12 +74,17 @@ class VideoAgent(Agent):
             raise ValueError("voice-over script is empty")
         if concept.duration_s > max_duration_s:
             raise ValueError(f"video is {concept.duration_s}s, budget is {max_duration_s}s")
+        if not MIN_SCENES <= len(concept.scenes) <= MAX_SCENES:
+            raise ValueError(f"video needs {MIN_SCENES}..{MAX_SCENES} scenes, got {len(concept.scenes)}")
         previous_end = 0.0
         for scene in concept.scenes:
             if scene.start_s < previous_end - 0.01:
                 raise ValueError(f"scene {scene.number} overlaps the previous one")
             if scene.end_s <= scene.start_s:
                 raise ValueError(f"scene {scene.number} has no duration")
+            issue = pacing_issue(scene.on_screen_text, scene.end_s - scene.start_s)
+            if issue:
+                raise ValueError(f"scene {scene.number}: {issue}")
             previous_end = scene.end_s
         if previous_end > max_duration_s + 0.5:
             raise ValueError("storyboard runs past the duration budget")
@@ -106,6 +129,7 @@ class VideoAgent(Agent):
                 {"start": s.start_s, "end": s.end_s, "text": s.voiceover} for s in concept.scenes
             ],
         }
+        JOBS_DIR.mkdir(parents=True, exist_ok=True)
         job_path = JOBS_DIR / f"{content_id}.json"
         job_path.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
         (JOBS_DIR / f"{content_id}.storyboard.md").write_text(
@@ -128,16 +152,28 @@ class VideoAgent(Agent):
             issues.append("narration must be null - AI voice-over is forbidden")
         if not job.get("music"):
             issues.append("background music is required")
-        if not job.get("scenes"):
+        scenes = job.get("scenes") or []
+        if not scenes:
             issues.append("no scenes")
+        elif not MIN_SCENES <= len(scenes) <= MAX_SCENES:
+            issues.append(f"video needs {MIN_SCENES}..{MAX_SCENES} scenes, got {len(scenes)}")
         duration = float(job.get("duration_s") or 0)
-        if duration > MAX_DURATION_S:
-            issues.append(f"duration {duration}s exceeds {MAX_DURATION_S}s")
-        if job.get("scenes"):
-            last = max(float(s["end_s"]) for s in job["scenes"])
-            if last > duration + 0.5:
-                issues.append(f"storyboard ends at {last}s but duration is {duration}s")
-        for scene in job.get("scenes", []):
+        if not 10 <= duration <= MAX_DURATION_S:
+            issues.append(f"duration {duration}s outside 10..{MAX_DURATION_S}s")
+        previous_end = 0.0
+        for scene in scenes:
+            number = scene.get("number")
+            if float(scene.get("start_s", 0)) < previous_end - 0.01:
+                issues.append(f"scene {number} overlaps the previous one")
+            if float(scene.get("end_s", 0)) <= float(scene.get("start_s", 0)):
+                issues.append(f"scene {number} has no duration")
+            previous_end = float(scene.get("end_s", 0))
             if len(str(scene.get("on_screen_text", ""))) > 45:
-                issues.append(f"scene {scene.get('number')} on-screen text is too long")
+                issues.append(f"scene {number} on-screen text is too long")
+            issue = pacing_issue(str(scene.get("on_screen_text", "")),
+                                 max(0.0, previous_end - float(scene.get("start_s", 0))))
+            if issue:
+                issues.append(f"scene {number}: {issue}")
+        if scenes and previous_end > duration + 0.5:
+            issues.append(f"storyboard ends at {previous_end}s but duration is {duration}s")
         return issues

@@ -1,0 +1,19 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FROM USER TO BUILDER — 75s ad</title>
+<link rel="stylesheet" href="fonts.css">
+<style>
+html,body{margin:0;padding:0;background:#05080F;overflow:hidden;width:100%;height:100%}
+#stage{position:absolute;top:0;left:0;width:1080px;height:1920px;transform-origin:0 0;background:#05080F;overflow:hidden}
+canvas{position:absolute;top:0;left:0;display:block;width:1080px;height:1920px}
+#type{position:absolute;top:0;left:0;width:1080px;height:1920px;pointer-events:none}
+#type .t{position:absolute;display:flex;align-items:center;white-space:pre-wrap;opacity:0;
+  font-family:"IBM Plex Sans Arabic",sans-serif;color:#EEF2F6;line-height:1.3;
+  -webkit-font-smoothing:antialiased;text-rendering:geometricPrecision}
+#type .t.ltr{direction:ltr}
+#type .t span.ltr{direction:ltr;unicode-bidi:isolate}
+</style></head>
+<body>
+<div id="stage"><canvas id="c" width="1080" height="1920"></canvas><div id="type"></div></div>
+<script type="module" src="src/main.js"></script>
+</body></html>

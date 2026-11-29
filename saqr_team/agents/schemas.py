@@ -77,6 +77,8 @@ class Scene(BaseModel):
     voiceover: str = ""
     sfx: str = "whoosh"
     transition: str = "crossfade"
+    # render template used by the cloud renderer (empty = picked by build_film.py)
+    layout: Literal["", "hook", "flow", "cards", "outro"] = ""
 
 
 class VideoConcept(BaseModel):

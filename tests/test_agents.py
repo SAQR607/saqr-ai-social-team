@@ -7,6 +7,7 @@ queue, persistence, gates) is the real code.
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -139,10 +140,19 @@ class StubVideo:
         self.db = db
 
     def produce(self, brief, content_id, *, max_duration_s=60):
-        path = Path(__file__).resolve().parents[1] / "video" / "jobs" / f"{content_id}.json"
+        # temp dir: tests must never pollute the real video/jobs the repo stores
+        path = Path(tempfile.gettempdir()) / "saqr_test_jobs" / f"{content_id}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"content_id": content_id, "duration_s": max_duration_s}),
-                        encoding="utf-8")
+        step = max_duration_s / 5
+        path.write_text(json.dumps({
+            "content_id": content_id, "duration_s": max_duration_s, "narration": None,
+            "music": True, "sfx": True,
+            "scenes": [{"number": i + 1, "start_s": round(i * step, 1),
+                        "end_s": round((i + 1) * step, 1), "visual": "شاشة",
+                        "on_screen_text": f"خطوة {i + 1}", "voiceover": "جزء",
+                        "sfx": "whoosh", "transition": "crossfade", "layout": ""}
+                       for i in range(5)],
+        }, ensure_ascii=False), encoding="utf-8")
         return path
 
 
@@ -291,7 +301,7 @@ def test_video_path_ends_in_video_production_then_gate(db, stubs):
 
     item = ContentStore(db).get(cid)
     assert item["status"] == ContentStatus.PENDING_APPROVAL
-    assert (Path(__file__).resolve().parents[1] / "video" / "jobs" / f"{cid}.json").exists()
+    assert (Path(tempfile.gettempdir()) / "saqr_test_jobs" / f"{cid}.json").exists()
 
 
 def test_video_path_is_order_independent(db, stubs):
@@ -337,7 +347,7 @@ def test_director_message_answers_and_logs_the_reply(db, stubs):
 # --------------------------------------------------------------------------- #
 # real code (not stubbed): video validation + brand profile
 # --------------------------------------------------------------------------- #
-def _concept(duration=40, scenes=3):
+def _concept(duration=40, scenes=5):
     step = duration / scenes
     return VideoConcept(
         concept="c", target_audience="a", hook="h", voiceover_script="سكربت كامل",
@@ -356,7 +366,7 @@ def test_video_job_rejects_ai_narration_and_overlength():
 
     job["narration"] = None
     job["duration_s"] = 120
-    assert any("exceeds" in issue for issue in VideoAgent.validate_job(job))
+    assert any("outside 10..90s" in issue for issue in VideoAgent.validate_job(job))
 
 
 def test_video_concept_scenes_must_not_overlap(db):

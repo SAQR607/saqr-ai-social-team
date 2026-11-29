@@ -1,0 +1,26 @@
+diff --git a/core/render/still.mjs b/core/render/still.mjs
+index 92f4b62..342c152 100644
+--- a/core/render/still.mjs
++++ b/core/render/still.mjs
+@@ -20,7 +20,7 @@ for (const ts of times) {
+   const t0 = Date.now();
+   await page.evaluate(t => window.render(t), parseFloat(ts));
+   const f = path.join(outDir, `${prefix}${ts}.jpg`);
+-  await page.screenshot({ path: f, type: 'jpeg', quality: 92 }); console.log(f, Date.now() - t0 + 'ms');
++  await page.screenshot({ path: f, type: 'jpeg', quality: 92, timeout: 180000 }); console.log(f, Date.now() - t0 + 'ms');
+   const lost = await glLost(page);   // see WATCH_GL_LOST in browser.mjs
+   if (lost) { fs.rmSync(f, { force: true }); console.error(`the WebGL context (${lost}) was lost by t = ${ts} s (that still is not kept): ${GL_LOST_HELP}`); process.exit(1); }
+ }
+diff --git a/core/render/video.mjs b/core/render/video.mjs
+index 38b19b3..8969026 100644
+--- a/core/render/video.mjs
++++ b/core/render/video.mjs
+@@ -65,7 +65,7 @@ try { await Promise.all([...Array(WK)].map(async (_, w) => {
+   ff.stdin.on('error', () => { dead ??= 'ffmpeg closed its input early'; });
+   for (let f = a; f < b && !dead && !abort; f++) {
+     await page.evaluate(t => window.render(t), f / FPS);
+-    const buf = await page.screenshot({ type: 'jpeg', quality: 95 });
++    const buf = await page.screenshot({ type: 'jpeg', quality: 95, timeout: 180000 });   // software rendering (SwiftShader) can exceed Playwright's 30 s default
+     if (dead) break;
+     if (!ff.stdin.write(buf)) await Promise.race([new Promise(r => ff.stdin.once('drain', r)), closed]);
+     if ((f - a) % 60 === 0) console.log(`w${w} ${f - a}/${b - a}  ${((Date.now() - t0) / 1000).toFixed(0)}s`);

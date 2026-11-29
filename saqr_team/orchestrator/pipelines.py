@@ -9,14 +9,17 @@ records what it did.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from ..agents import ALL_AGENTS
 from ..agents.base import Agent
 from ..agents.schemas import ContentBrief
+from ..agents.video import VideoAgent
 from ..config import config
 from ..log import event
 from .queue import ContentStore, TaskQueue
+from .render import dispatch_render
 from .runner import register
 from .states import Approval, ContentStatus
 
@@ -218,11 +221,20 @@ def _render_video(task: dict[str, Any], queue: TaskQueue) -> dict[str, Any]:
         status = ContentStatus.DESIGNING
     if status == ContentStatus.DESIGNING:
         store.transition(content_id, ContentStatus.VIDEO_PRODUCTION, note="storyboard written")
+
+    # hand the job to the cloud renderer (GitHub Actions only, never local rendering)
+    job = json.loads(Path(job_path).read_text(encoding="utf-8"))
+    issues = VideoAgent.validate_job(job)
+    if issues:
+        raise ValueError(f"video job rejected: {'; '.join(issues)}")
+    render = dispatch_render(content_id, job)
+
     if pending_siblings(db, content_id):
-        return {"job": str(job_path), "gate": "waiting"}
+        return {"job": str(job_path), "render": render, "gate": "waiting"}
     gate = gate_after_production(store, content_id)
-    event("pipeline.render_video", content_id=content_id, gate=gate.get("gate"))
-    return {"job": str(job_path), **gate}
+    event("pipeline.render_video", content_id=content_id, gate=gate.get("gate"),
+          dispatched=render.get("dispatched"))
+    return {"job": str(job_path), "render": render, **gate}
 
 # --------------------------------------------------------------------------- #
 # publishing + measurement
