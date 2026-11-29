@@ -16,7 +16,8 @@ from .base import Agent
 from .schemas import AnalyticsFindings, DirectorVerdict, OpportunityDecision, PlanList, TrendAssessment
 
 PILLAR_MIX = {
-    "P1": 30, "P2": 20, "P3": 15, "P4": 10, "P5": 10, "P6": 10, "P7": 5,
+    "P1": 18, "P2": 14, "P3": 11, "P4": 10, "P5": 7, "P6": 8,
+    "P7": 6, "P8": 6, "P9": 6, "P10": 5, "P11": 5, "P12": 4,
 }
 PROMOTIONAL_CAP = 10  # percent - never exceeded without explicit owner approval
 

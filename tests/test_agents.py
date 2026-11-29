@@ -387,6 +387,19 @@ def test_brand_profile_lists_the_pillars_and_hard_limits():
 
     for pillar in ("P1", "P2", "P6"):
         assert pillar in BRAND
+
+
+def test_twelve_pillars_sum_to_100_and_the_director_mix_tracks_them():
+    import re
+
+    from saqr_team.agents.brand import BRAND
+    from saqr_team.agents.executive import PILLAR_MIX, PROMOTIONAL_CAP
+
+    pillars = {p: int(w) for p, w in re.findall(r"^- (P\d+) .*? — (\d+)%", BRAND, re.M)}
+    assert set(pillars) == {f"P{i}" for i in range(1, 13)}, sorted(pillars)
+    assert sum(pillars.values()) == 100
+    assert pillars["P6"] <= PROMOTIONAL_CAP
+    assert PILLAR_MIX == pillars, "director default mix drifted from the brand document"
     assert "10%" in BRAND
     assert "لا شراء" in BRAND
 

@@ -93,7 +93,7 @@ class CreativeStudio(Agent):
             "- headline: سطر رئيسي واحد (≤ 60 حرف) لا يكرر hook المنشور حرفياً.\n"
             "- bullets: 3 نقاط، كل نقطة ≤ 90 حرف، معلومة واحدة لكل نقطة، بلا ترقيم مزدوج.\n"
             "- cta: دعوة قصيرة أو نص فارغ.\n"
-            "- pillar: العمود من P1..P7.",
+            "- pillar: العمود من P1..P12.",
             CardSpec,
             temperature=0.5,
         )
