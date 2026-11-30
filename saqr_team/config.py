@@ -72,9 +72,23 @@ class Config:
         return datetime.now(self.tz)
 
     # -- LLM routing ---------------------------------------------------------
+    # The two selected providers only: Groq (primary) and Cloudflare Workers AI
+    # (secondary). Nothing else is added here - provider selection stays in
+    # LLM_PROVIDERS and unknown names are simply not configured.
+    DEFAULT_MODELS = {
+        "GROQ": "llama-3.3-70b-versatile",
+        "CLOUDFLARE": "@cf/zai-org/glm-4.7-flash",
+    }
+
     def provider_cfg(self, name: str) -> dict[str, str] | None:
-        """LLM_<NAME>_BASE_URL / _API_KEY / _MODEL (+ optional _MODEL_<TASK>)."""
+        """LLM_<NAME>_BASE_URL / _API_KEY / _MODEL (+ optional _MODEL_<TASK>).
+
+        Cloudflare Workers AI is the exception to the pattern: its endpoint is
+        derived from the account id, and the credential is an API token.
+        """
         name = name.upper()
+        if name == "CLOUDFLARE":
+            return self._cloudflare_cfg()
         base = _env(f"LLM_{name}_BASE_URL")
         key = _env(f"LLM_{name}_API_KEY")
         if not base or not key:
@@ -83,7 +97,21 @@ class Config:
             "name": name,
             "base_url": base.rstrip("/"),
             "api_key": key,
-            "model": _env(f"LLM_{name}_MODEL") or "gpt-4o-mini",
+            "model": _env(f"LLM_{name}_MODEL") or self.DEFAULT_MODELS.get(name, "gpt-4o-mini"),
+        }
+
+    def _cloudflare_cfg(self) -> dict[str, str] | None:
+        account = _env("LLM_CLOUDFLARE_ACCOUNT_ID")
+        token = _env("LLM_CLOUDFLARE_API_TOKEN")
+        if not account or not token:
+            return None
+        base = (_env("LLM_CLOUDFLARE_BASE_URL")
+                or f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1")
+        return {
+            "name": "CLOUDFLARE",
+            "base_url": base.rstrip("/"),
+            "api_key": token,
+            "model": _env("LLM_CLOUDFLARE_MODEL") or self.DEFAULT_MODELS["CLOUDFLARE"],
         }
 
     def task_model(self, provider: str, task: str) -> str | None:

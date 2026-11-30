@@ -11,8 +11,10 @@
 
 | الاسم | من أين تحصل عليه | ملاحظات |
 |---|---|---|
-| `LLM_PROVIDERS` | `gemini` (أو `openai,openrouter`) | مزوّد واحد على الأقل |
-| `LLM_GEMINI_API_KEY` | https://aistudio.google.com/apikey (مجاني) | أضف `LLM_GEMINI_BASE_URL` و`LLM_GEMINI_MODEL` أيضاً |
+| `LLM_PROVIDERS` | `groq,cloudflare` | مزوّدان فقط: Groq أساسي + Cloudflare ثانوي |
+| `LLM_GROQ_API_KEY` | https://console.groq.com/keys (مجاني) | أضف `LLM_GROQ_MODEL` أيضاً (الافتراضي `llama-3.3-70b-versatile`) |
+| `LLM_CLOUDFLARE_ACCOUNT_ID` | لوحة Cloudflare ← Workers AI | الباقي من `docs/LLM_PROVIDER_SETUP.md` |
+| `LLM_CLOUDFLARE_API_TOKEN` | بوابة Cloudflare (صلاحية Workers AI فقط) | لا يُسمح بخطة مدفوعة إطلاقاً |
 | `DB_URL` | قاعدة بيانات Turso (انظر §5) | بدونها يبدأ كل تشغيل في قاعدة مؤقتة |
 | `DB_AUTH_TOKEN` | Turso | بدونها تضيع الموافقات بين التشغيلات |
 | `TELEGRAM_BOT_TOKEN` | @BotFather | راجع `docs/TELEGRAM_SETUP.md` |

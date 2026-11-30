@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from datetime import timedelta
 from typing import Any, Iterable
 
 from ..config import config
@@ -81,6 +82,24 @@ class TaskQueue:
         if attempts is not None:
             out["attempts"] = attempts
         return out
+
+    def requeue_stale(self, minutes: int = 60) -> int:
+        """Requeue tasks stuck in 'running' (their workflow was killed).
+
+        Safe against duplicate execution: handlers keep their checkpoint fresh
+        via checkpoint(), so only genuinely dead runs - no update for `minutes`
+        - are returned to the queue, and claim() stays atomic.
+        """
+        cutoff = config.now() - timedelta(minutes=minutes)
+        changed = self.db.execute(
+            "UPDATE tasks SET status='queued', updated_at=? "
+            "WHERE status='running' AND updated_at < ?",
+            (_now(), cutoff.strftime("%Y-%m-%d %H:%M:%S")),
+        )
+        if changed:
+            from ..log import event
+            event("queue.requeued_stale", count=changed, minutes=minutes)
+        return changed
 
     def get(self, task_id: str) -> dict[str, Any] | None:
         row = self.db.one("SELECT * FROM tasks WHERE id=?", (task_id,))

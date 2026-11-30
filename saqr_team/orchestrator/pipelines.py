@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .. import memory
 from ..agents import ALL_AGENTS
 from ..agents.base import Agent
 from ..agents.schemas import ContentBrief
@@ -277,26 +278,49 @@ def _analytics(task: dict[str, Any], queue: TaskQueue) -> dict[str, Any]:
 
 @register("director_message")
 def _director_message(task: dict[str, Any], queue: TaskQueue) -> dict[str, Any]:
-    """Free text from the owner -> the Executive Director answers, in the record."""
+    """Free text from the owner -> the Executive Director answers, in the record.
+
+    The conversation id is stored in the DB, so it survives provider switches
+    (Groq -> Cloudflare) and GitHub Actions restarts untouched.
+    """
     db = queue.db
-    text = str(task.get("payload", {}).get("text", "")).strip()
+    payload = task.get("payload", {})
+    text = str(payload.get("text", "")).strip()
     if not text:
         return {"skipped": "empty message"}
+
+    conv_id = (payload.get("conversation_id")
+               or memory.active_conversation(db, kind="director"))
+    context = memory.build_context(db, conversation_id=conv_id, agent="executive",
+                                   task_state={"task_id": task.get("id"),
+                                               "type": task.get("type"),
+                                               "attempt": task.get("attempts")})
+    # a retried task must not duplicate the owner's message
+    last = memory.recent_messages(db, conv_id, 1)
+    if not (last and last[-1]["role"] == "user" and last[-1]["content"] == memory.scrub(text)):
+        memory.append_message(db, conv_id, "user", text)
 
     director = agent("executive", db=db)
     answer = director.write(
         "رسالة مباشرة من المالك إليك. أجب بالعربية المصرية، مباشرة وقائمة، بلا مبالغة.\n"
-        f"الرسالة: {text}\n"
+        + (f"سياق المحادثة والذاكرة (مستخرج من قاعدة البيانات، السجل الأصلي محفوظ):\n{context}\n\n"
+           if context else "")
+        + f"الرسالة الحالية: {text}\n"
         "إن طلب المالك أمراً يتجاوز صلاحياتك (حذف، شراء، تغيير اعتمادات) فارفض بلباقة واشرح السبب.",
         task="WRITE_AR",
         temperature=0.5,
     )
+    router = getattr(director, "router", None)  # stubs in tests have no router
+    memory.append_message(db, conv_id, "assistant", answer,
+                          provider=getattr(router, "last_provider", None),
+                          model=getattr(router, "last_model", None))
     decision_id = director.record(f"رد على رسالة المالك: {text[:120]}", answer[:2000])
     db.execute(
         "INSERT INTO telegram_replies(chat_id, text, status, sent_at) VALUES(?,?,?,NULL)",
         (config.telegram_owner_chat_id or "unknown", answer, "pending"),
     )
-    return {"decision_id": decision_id, "reply_len": len(answer)}
+    return {"decision_id": decision_id, "reply_len": len(answer),
+            "conversation_id": conv_id}
 
 
 def brief_to_json(brief: ContentBrief) -> str:

@@ -1,14 +1,22 @@
-"""Minimal multi-provider LLM router.
+"""Minimal multi-provider LLM router (Groq primary, Cloudflare Workers AI secondary).
 
 Deliberately not a framework: providers are OpenAI-compatible HTTP endpoints,
 outputs are validated with pydantic, and failure walks the provider list.
 No provider, no task. Bounded retries only - never an infinite loop.
+
+Rate-limit aware: a 429 puts THAT provider on a cooldown (honouring retry-after)
+instead of hammering it, so the next provider in the list gets the request. If
+every provider is cooling down the caller gets RateLimitError and the task simply
+stays queued - capacity returns when the provider's window resets (Groq) or when
+the Cloudflare free allocation resets (00:00 UTC). There is NO paid fallback path.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import time
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, TypeVar
 
 import httpx
@@ -30,15 +38,34 @@ class NoProviderError(LLMError):
     pass
 
 
+class RateLimitError(LLMError):
+    """Provider said 429. The task is NOT failed permanently - it waits."""
+
+    def __init__(self, message: str, *, retry_after: float = 0.0,
+                 limit_type: str = "unknown") -> None:
+        super().__init__(message)
+        self.retry_after = float(retry_after)
+        self.limit_type = limit_type
+
+
+class ProviderQuotaError(RateLimitError):
+    """Free daily allocation exhausted (Cloudflare Neurons). No paid upgrade exists
+    in this codebase: the cooldown simply lasts until the free reset."""
+
+
 class Provider(BaseModel):
     name: str
     base_url: str
     api_key: str
     model: str
     task_models: dict[str, str] = {}
+    cooldown_until: float = 0.0  # epoch seconds - set after a 429, checked before reuse
 
     def model_for(self, task: str) -> str:
         return self.task_models.get(task.upper(), self.model)
+
+    def cooling(self, now: float | None = None) -> bool:
+        return self.cooldown_until > (now if now is not None else time.time())
 
 
 def providers_from_env() -> list[Provider]:
@@ -79,10 +106,16 @@ class LLMRouter:
         *,
         client: httpx.Client | None = None,
         retry_limit: int | None = None,
+        usage_recorder: Callable[..., None] | None = None,
     ) -> None:
         self.providers = list(providers if providers is not None else providers_from_env())
         self._client = client or httpx.Client(timeout=60.0)
         self.retry_limit = retry_limit if retry_limit is not None else config.llm_retry_limit
+        # None = don't touch the DB (unit tests); build_router() wires the real one
+        self.usage_recorder = usage_recorder
+        self.last_provider: str | None = None
+        self.last_model: str | None = None
+        self.last_usage: dict[str, int] = {}
 
     # -- public API ---------------------------------------------------------
     def complete_json(
@@ -122,7 +155,16 @@ class LLMRouter:
                 "(GitHub Secrets in production)"
             )
         failures: list[str] = []
+        rate_limited_only = True
+        quota_all = True  # every limit was a free-daily-allocation exhaustion
+        last_limit: RateLimitError | None = None
         for provider in self.providers:
+            # rate-limit-aware scheduling: never hammer a provider that said 429
+            if provider.cooling():
+                left = int(provider.cooldown_until - time.time())
+                failures.append(f"{provider.name}: cooling down for {left}s (rate limit)")
+                event("llm.provider_cooling", provider=provider.name, seconds_left=left)
+                continue
             messages = [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
@@ -130,7 +172,21 @@ class LLMRouter:
             for attempt in range(1, self.retry_limit + 1):
                 try:
                     content = self._request(provider, messages, task, temperature, want_json)
+                except RateLimitError as exc:
+                    # bounded: no retry against a limit - cool down and move on
+                    if not isinstance(exc, ProviderQuotaError):
+                        quota_all = False
+                    last_limit = exc
+                    provider.cooldown_until = time.time() + _cooldown_seconds(exc)
+                    failures.append(f"{provider.name}#{attempt}: {exc}")
+                    event("llm.rate_limited", provider=provider.name, task=task,
+                          limit_type=exc.limit_type,
+                          cooldown_s=int(provider.cooldown_until - time.time()))
+                    self._record_usage(provider, rate_limited=True)
+                    break
                 except (httpx.HTTPError, LLMError) as exc:
+                    rate_limited_only = False
+                    quota_all = False
                     failures.append(f"{provider.name}#{attempt}: {exc}")
                     event("llm.provider_error", provider=provider.name, task=task, attempt=attempt,
                           error=str(exc)[:300])
@@ -140,7 +196,19 @@ class LLMRouter:
                 if content:
                     event("llm.ok", provider=provider.name, task=task, attempt=attempt)
                     return content
+                rate_limited_only = False
+                quota_all = False
                 failures.append(f"{provider.name}#{attempt}: empty response")
+        if failures and rate_limited_only:
+            cls = ProviderQuotaError if quota_all else RateLimitError
+            message = (
+                "all configured providers are rate limited or out of free allocation - "
+                "the task stays queued and resumes when capacity returns: "
+                + " | ".join(failures[:6])
+            )
+            raise cls(message,
+                      retry_after=last_limit.retry_after if last_limit else 0.0,
+                      limit_type=last_limit.limit_type if last_limit else "unknown")
         raise LLMError(
             f"all providers failed for task={task} after "
             f"{len(failures)} attempts: " + " | ".join(failures[:6])
@@ -173,13 +241,37 @@ class LLMRouter:
                 headers={"Authorization": f"Bearer {provider.api_key}"},
                 json=body,
             )
+        if resp.status_code == 429:
+            raise _rate_limit_error(resp, provider.name)
         if resp.status_code >= 400:
             raise LLMError(f"HTTP {resp.status_code}: {resp.text[:400]}")
         try:
             data = resp.json()
-            return (data["choices"][0]["message"]["content"] or "").strip()
+            content = (data["choices"][0]["message"]["content"] or "").strip()
         except (KeyError, IndexError, ValueError, TypeError) as exc:
             raise LLMError(f"unexpected response shape: {exc}") from exc
+        usage = data.get("usage") or {}
+        self.last_provider, self.last_model = provider.name, provider.model_for(task)
+        self.last_usage = {
+            "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+            "completion_tokens": int(usage.get("completion_tokens") or 0),
+        }
+        self._record_usage(provider, prompt_tokens=self.last_usage["prompt_tokens"],
+                           completion_tokens=self.last_usage["completion_tokens"])
+        return content
+
+    # -- rate limits / usage ------------------------------------------------
+    def _record_usage(self, provider: Provider, *, prompt_tokens: int = 0,
+                      completion_tokens: int = 0, rate_limited: bool = False) -> None:
+        if not self.usage_recorder:
+            return
+        try:
+            self.usage_recorder(provider.name, provider.model,
+                                 prompt_tokens=prompt_tokens,
+                                 completion_tokens=completion_tokens,
+                                 rate_limited=rate_limited)
+        except Exception as exc:  # usage accounting must never break a request
+            event("llm.usage_skipped", provider=provider.name, error=str(exc)[:150])
 
 
 def _is_permanent(exc: BaseException) -> bool:
@@ -187,9 +279,60 @@ def _is_permanent(exc: BaseException) -> bool:
     return any(code in text for code in ("401", "403", "quota", "QUOTA", "insufficient_quota"))
 
 
+def _seconds_to_utc_midnight() -> float:
+    """Cloudflare's free allocation resets at 00:00 UTC - wait exactly that long."""
+    now = datetime.now(timezone.utc)
+    tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return max(60.0, (tomorrow - now).total_seconds())
+
+
+def _rate_limit_error(resp: httpx.Response, provider: str) -> RateLimitError:
+    """Classify a 429: free-daily-allocation (Cloudflare) vs provider rate limit (Groq)."""
+    text = resp.text.lower()
+    retry_after = 0.0
+    try:
+        retry_after = float(resp.headers.get("retry-after") or 0)
+    except ValueError:
+        retry_after = 0.0
+
+    if any(marker in text for marker in ("neuron", "daily limit", "free tier", "billing")):
+        return ProviderQuotaError(
+            f"{provider}: free daily allocation exhausted (no paid fallback configured): "
+            f"{text[:200]}",
+            retry_after=retry_after or _seconds_to_utc_midnight(),
+            limit_type="daily",
+        )
+
+    # provider headers are more precise than the body (Groq publishes both)
+    if (resp.headers.get("x-ratelimit-remaining-tokens") == "0") or "token" in text:
+        limit_type = "tokens"
+    elif (resp.headers.get("x-ratelimit-remaining-requests") == "0") or "request" in text:
+        limit_type = "requests"
+    else:
+        limit_type = "unknown"
+    return RateLimitError(
+        f"{provider}: HTTP 429 ({limit_type}): {text[:200]}",
+        retry_after=retry_after, limit_type=limit_type,
+    )
+
+
+def _cooldown_seconds(exc: RateLimitError) -> float:
+    if exc.retry_after > 0:
+        return min(exc.retry_after, 86400.0)
+    if isinstance(exc, ProviderQuotaError):
+        return 86400.0  # safe upper bound when the reset time is unknown
+    return 60.0 if exc.limit_type == "tokens" else 15.0
+
+
 def build_router() -> LLMRouter:
     """Factory used by agents and by the CLI."""
-    return LLMRouter()
+    return LLMRouter(usage_recorder=_usage_to_db)
+
+
+def _usage_to_db(provider: str, model: str, **fields: Any) -> None:
+    from ..db import get_db
+    from ..memory import record_usage
+    record_usage(get_db(), provider, model, **fields)
 
 
 # Type alias so agents can annotate their dependency without importing httpx.

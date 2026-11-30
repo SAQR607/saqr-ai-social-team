@@ -21,6 +21,17 @@ def register_secret(value: str) -> None:
         _SECRET_VALUES.add(value)
 
 
+def scrub(text: str) -> str:
+    """Redact registered secrets and key-shaped strings from any text
+    (log lines AND anything about to be written to persistent memory)."""
+    for secret in _SECRET_VALUES:
+        if secret in text:
+            text = text.replace(secret, "***")
+    text = re.sub(r"\b\d{8,12}:[A-Za-z0-9_-]{30,}\b", "***", text)
+    text = re.sub(r"\b(sk|ghp|glpat|gsk)-[A-Za-z0-9_-]{16,}\b", "***", text)
+    return text
+
+
 class _SafeFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         msg = super().format(record)

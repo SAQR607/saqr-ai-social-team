@@ -146,3 +146,88 @@ CREATE TABLE IF NOT EXISTS errors (
   resolved     INTEGER NOT NULL DEFAULT 0,
   created_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- ========================================================================= --
+-- Persistent AI memory (Priority 4): the DATABASE is the source of truth.
+-- Nothing here depends on which LLM provider answered - switching providers
+-- or restarting GitHub Actions never loses a row.
+-- ========================================================================= --
+
+-- Conversations (owner <-> Executive Director). The id is stable across
+-- providers and sessions; original messages are NEVER deleted.
+CREATE TABLE IF NOT EXISTS conversations (
+  id          TEXT PRIMARY KEY,             -- CON-YYYYMMDD-XXXXXX
+  kind        TEXT NOT NULL DEFAULT 'director',
+  title       TEXT NOT NULL DEFAULT '',
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_conversations_kind ON conversations(kind, updated_at);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id   TEXT NOT NULL,
+  role              TEXT NOT NULL,          -- user | assistant | system | tool
+  content           TEXT NOT NULL,
+  tool_calls_json   TEXT NOT NULL DEFAULT '[]',
+  tool_results_json TEXT NOT NULL DEFAULT '[]',
+  provider          TEXT,                   -- who answered (assistant only) - audit only
+  model             TEXT,
+  created_at        TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
+
+-- Summaries are supplementary: they ADD to the record, never replace it.
+CREATE TABLE IF NOT EXISTS memory_summaries (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id TEXT,
+  scope           TEXT NOT NULL DEFAULT 'conversation', -- conversation | global | agent
+  content         TEXT NOT NULL,
+  created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_summaries_conv ON memory_summaries(conversation_id, id);
+
+-- Per-agent private memory. Isolation is enforced by the (agent, key) key:
+-- recall() can only ever read the calling agent's own rows.
+CREATE TABLE IF NOT EXISTS agent_memories (
+  agent      TEXT NOT NULL,
+  key        TEXT NOT NULL,
+  value_json TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (agent, key)
+);
+
+-- Global strategic memory shared by every agent (brand, visual identity,
+-- strategy, owner instructions, lessons). Key/value so updates are upserts.
+CREATE TABLE IF NOT EXISTS strategic_memories (
+  key        TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL DEFAULT '{}',
+  source     TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Task execution history: checkpoints live in tasks.checkpoint_json; this is
+-- the append-only trail (claimed / checkpoint / output / approval / error)
+-- that survives runner restarts.
+CREATE TABLE IF NOT EXISTS task_events (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id    TEXT NOT NULL,
+  event      TEXT NOT NULL,                 -- claimed | checkpoint | output | approval | error
+  data_json  TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_task_events ON task_events(task_id, id);
+
+-- Provider usage (rate limits + free-quota monitoring, e.g. Cloudflare
+-- Neurons are not exposed by the API - token/request counts are what we can
+-- honestly measure; rate_limited counts rejected calls).
+CREATE TABLE IF NOT EXISTS provider_usage (
+  day               TEXT NOT NULL,          -- YYYY-MM-DD (UTC)
+  provider          TEXT NOT NULL,
+  model             TEXT NOT NULL,
+  requests          INTEGER NOT NULL DEFAULT 0,
+  prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  rate_limited      INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, provider, model)
+);
