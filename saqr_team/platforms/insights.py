@@ -11,7 +11,7 @@ from typing import Any
 from ..config import config
 from ..db import Database, get_db
 from ..log import event
-from .graph import GraphClient, GraphError
+from .graph import GraphClient, GraphError, page_client
 
 # One invalid metric makes Meta reject the WHOLE request (#100), so every name
 # here must be one Meta still serves (see docs/platforminsights deprecations):
@@ -72,7 +72,7 @@ def collect_insights(days: int = 7, *, db: Database | None = None,
         "AND published_at >= datetime('now', ?)", (f"-{days} days",)
     )
     clients: dict[str, GraphClient | None] = {
-        "facebook": page if page is not None else (GraphClient(config.fb_page_token) if config.fb_page_token else None),
+        "facebook": page if page is not None else (page_client() if config.fb_page_token else None),
         "instagram": ig if ig is not None else (GraphClient(config.ig_token) if config.ig_token else None),
     }
     rows: list[dict[str, Any]] = []

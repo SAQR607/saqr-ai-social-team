@@ -242,7 +242,7 @@ def check_db() -> None:
 
 
 def check_meta() -> None:
-    from saqr_team.platforms.graph import GraphClient, GraphError
+    from saqr_team.platforms.graph import GraphClient, GraphError, fb_page_token
 
     if not (config.fb_page_token and config.meta_app_id and config.meta_app_secret):
         record("meta_auth", "BLOCKED", "META_APP_ID/SECRET or FB_PAGE_ACCESS_TOKEN missing")
@@ -259,8 +259,34 @@ def check_meta() -> None:
                f"page token valid, expires_at={res.get('expires_at', 0)} "
                f"scopes({len(res.get('scopes', []))})={','.join(res.get('scopes', []))}")
 
-        # 2) page identity + publishing permission
-        page = GraphClient(config.fb_page_token).get(
+        # 2) token type: publish + insights require a PAGE token (#190). A
+        #    stored user token is exchanged via /me/accounts (fb_page_token);
+        #    debug the token actually in use to learn its type and scopes.
+        eff = fb_page_token()
+        tok_type = str(res.get("type", "?"))
+        if tok_type == "PAGE":
+            record("facebook_token_exchange", "PASS", "stored token is already a Page token")
+        elif eff != config.fb_page_token:
+            record("facebook_token_exchange", "PASS",
+                   f"stored {tok_type} token exchanged for the Page token via /me/accounts")
+        else:
+            record("facebook_token_exchange", "FAIL",
+                   f"stored {tok_type} token is not a Page token and /me/accounts yielded none "
+                   "- FB publish/insights fail with #190 - refresh FB_PAGE_ACCESS_TOKEN "
+                   "(docs/META_SETUP.md §3)")
+        used = GraphClient(f"{config.meta_app_id}|{config.meta_app_secret}").get(
+            "debug_token", input_token=eff)
+        used_scopes = set((used.get("data") or {}).get("scopes", []))
+        if "pages_manage_posts" in used_scopes:
+            record("facebook_publish_scope", "PASS",
+                   "pages_manage_posts granted on the token in use")
+        else:
+            record("facebook_publish_scope", "FAIL",
+                   "pages_manage_posts missing on the token in use - the first FB publish "
+                   "would fail #10 (add it: App Review -> Permissions and Features)")
+
+        # 2b) page identity + publishing permission
+        page = GraphClient(eff).get(
             f"{config.fb_page_id}", fields="id,name")
         record("facebook", "PASS",
                f"page id={page.get('id')} name={page.get('name')!r} "
@@ -271,7 +297,7 @@ def check_meta() -> None:
 
         fb_metric, _, fb_period = PROFILE_METRICS["facebook"]
         try:
-            ins = GraphClient(config.fb_page_token).get(
+            ins = GraphClient(eff).get(
                 f"{config.fb_page_id}/insights", metric=fb_metric, period=fb_period)
             series = len(ins.get("data", []))
             note = "" if series else (" - empty (Page Insights need 100+ Page likes "
@@ -284,7 +310,7 @@ def check_meta() -> None:
         # 3b) post-level metrics against a REAL existing post (read-only).
         #     One invalid name makes Meta reject the whole request (#100), so
         #     this proves the exact POST_METRICS set before the first publish.
-        _probe_post_insights(GraphClient(config.fb_page_token), config.fb_page_id,
+        _probe_post_insights(GraphClient(eff), config.fb_page_id,
                              POST_METRICS["facebook"], "facebook_post_insights",
                              list_path=f"{config.fb_page_id}/posts")
 
@@ -295,7 +321,7 @@ def check_meta() -> None:
                f"ig id={ig.get('id')} username={ig.get('username')!r} "
                f"(configured {config.ig_user_id})")
         try:
-            link = GraphClient(config.fb_page_token).get(
+            link = GraphClient(eff).get(
                 f"{config.fb_page_id}", fields="instagram_business_account")
             linked = ((link.get("instagram_business_account") or {}).get("id"))
             record("instagram_page_link",

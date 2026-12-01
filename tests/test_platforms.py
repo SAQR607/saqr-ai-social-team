@@ -43,6 +43,33 @@ def mock_client(handler) -> GraphClient:
     return GraphClient("TESTTOKEN", client=httpx.Client(transport=transport))
 
 
+def test_fb_page_token_exchanges_user_token(monkeypatch):
+    """Stored user token -> Page token via /me/accounts; any failure falls back."""
+    from saqr_team.platforms.graph import fb_page_token
+
+    monkeypatch.setattr(config, "fb_page_id", "PAGE123")
+    monkeypatch.setattr(config, "fb_page_token", "USERTOKEN")
+
+    def ok(req: httpx.Request) -> httpx.Response:
+        assert "me/accounts" in str(req.url)
+        return httpx.Response(200, json={"data": [
+            {"id": "OTHER", "access_token": "OTHERTOK"},
+            {"id": "PAGE123", "access_token": "PAGETOKEN"}]})
+
+    tok = fb_page_token(client=httpx.Client(transport=httpx.MockTransport(ok)))
+    assert tok == "PAGETOKEN"
+
+    def boom(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"code": 190, "message": "bad"}})
+
+    http = httpx.Client(transport=httpx.MockTransport(boom))
+    # exchange unavailable -> the stored token is used unchanged (verify reports it)
+    assert fb_page_token(client=http) == "USERTOKEN"
+    # no stored token -> no exchange attempt at all
+    monkeypatch.setattr(config, "fb_page_token", "")
+    assert fb_page_token(client=http) == ""
+
+
 # --------------------------------------------------------------------------- #
 # safety rails
 # --------------------------------------------------------------------------- #

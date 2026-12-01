@@ -63,8 +63,29 @@ class GraphClient:
         return payload
 
 
+def fb_page_token(*, client: httpx.Client | None = None) -> str:
+    """Page token for Facebook: publishing and insights require a Page token
+    (Meta #190), but the stored secret may be a user token. Exchange it through
+    /me/accounts; on any problem fall back to the stored value unchanged -
+    verify_production probes this exchange explicitly and reports which one
+    is in use, so a silent fallback can never fake a green run."""
+    token = config.fb_page_token
+    if not token:
+        return token
+    try:
+        pages = GraphClient(token, client=client).get("me/accounts").get("data") or []
+    except GraphError as exc:
+        event("page_token.fallback", reason=str(exc)[:200])
+        return token
+    for page in pages:
+        if str(page.get("id")) == str(config.fb_page_id) and page.get("access_token"):
+            return str(page["access_token"])
+    event("page_token.fallback", reason="no matching Page entry in /me/accounts")
+    return token
+
+
 def page_client() -> GraphClient:
-    return GraphClient(config.fb_page_token)
+    return GraphClient(fb_page_token())
 
 
 def instagram_client() -> GraphClient:

@@ -17,7 +17,7 @@ from ..db import Database, get_db
 from ..log import event
 from ..orchestrator.queue import ContentStore
 from ..orchestrator.states import TERMINAL_PUBLISH, ContentStatus
-from .graph import GraphClient
+from .graph import GraphClient, page_client
 
 PUBLISHABLE = {ContentStatus.APPROVED, ContentStatus.SCHEDULED}
 
@@ -108,7 +108,7 @@ def publish(content_id: str, platform: str, *, db: Database | None = None,
                 "text_len": len(text), "media": photo}
 
     if platform == "facebook":
-        client = client or GraphClient(config.fb_page_token)
+        client = client or page_client()
         external_id = publish_facebook(client, text, photo_url=photo or "")
     elif platform == "instagram":
         client = client or GraphClient(config.ig_token)
