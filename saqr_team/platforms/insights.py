@@ -18,9 +18,11 @@ POST_METRICS = {
     "instagram": ["impressions", "reach", "saves", "shares", "likes", "comments"],
 }
 # profile-level metrics keyed by platform (content_id is NULL for these)
+# (metric, stored name, period): Meta retired page_fans_total on 2026-06-15 and
+# rejects period=lifetime for follower_count - day is what both accept now.
 PROFILE_METRICS = {
-    "facebook": ("page_fans_total", "page_fans"),
-    "instagram": ("follower_count", "follows"),
+    "facebook": ("page_fans", "page_fans", "day"),
+    "instagram": ("follower_count", "follows", "day"),
 }
 
 
@@ -45,11 +47,11 @@ def _post_metrics(client: GraphClient, platform: str, external_id: str) -> dict[
 
 
 def _profile_metric(client: GraphClient, platform: str) -> dict[str, float]:
-    metric, name = PROFILE_METRICS[platform]
+    metric, name, period = PROFILE_METRICS[platform]
     target = config.fb_page_id if platform == "facebook" else config.ig_user_id
     if not target:
         return {}
-    payload = client.get(f"{target}/insights", metric=metric, period="lifetime")
+    payload = client.get(f"{target}/insights", metric=metric, period=period)
     value = _values(payload, metric)
     return {name: value} if value is not None else {}
 

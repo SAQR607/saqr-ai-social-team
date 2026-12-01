@@ -181,7 +181,10 @@ def test_insights_read_only_what_meta_returns(db, meta):
                 {"name": "post_shares", "values": [{"value": 3}]},
             ]})
         if "PAGE123" in path:
-            return httpx.Response(200, json={"data": [{"name": "page_fans_total",
+            # Meta only answers the metric/period combination it still accepts
+            assert "metric=page_fans" in str(request.url)
+            assert "period=day" in str(request.url)
+            return httpx.Response(200, json={"data": [{"name": "page_fans",
                                                        "values": [{"value": 512}]}]})
         return httpx.Response(404, json={"error": {"code": 100, "message": "nope"}})
 

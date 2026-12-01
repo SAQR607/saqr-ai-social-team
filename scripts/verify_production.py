@@ -141,7 +141,7 @@ def _complete(base: str, key: str, model: str, provider: str) -> None:
     payload = {
         "model": model,
         "messages": [{"role": "user", "content": "Reply with the single word: pong"}],
-        "max_tokens": 64,
+        "max_tokens": 1024,  # GLM-4.7-flash reasons first: a tiny cap leaves content empty
         "temperature": 0,
     }
     started = time.monotonic()
@@ -158,8 +158,18 @@ def _complete(base: str, key: str, model: str, provider: str) -> None:
                f"HTTP 429 rate limited (retry-after={resp.headers.get('retry-after')})")
         return
     if resp.status_code >= 400:
-        record(f"llm_{provider.lower()}", "FAIL",
-               f"HTTP {resp.status_code}: {resp.text[:200]}")
+        evidence = f"HTTP {resp.status_code}: {resp.text[:200]}"
+        if resp.status_code == 404 and "model_not_found" in resp.text:
+            # list what this key CAN use, so the fix is evidence-based
+            try:
+                with httpx.Client(timeout=30) as http:
+                    models = http.get(f"{base.rstrip('/')}/models",
+                                      headers={"Authorization": f"Bearer {key}"}).json()
+                ids = [m.get("id") for m in models.get("data", [])][:30]
+                evidence += f" | available models for this key: {ids}"
+            except (httpx.HTTPError, ValueError, AttributeError):
+                pass
+        record(f"llm_{provider.lower()}", "FAIL", evidence)
         return
     try:
         data = resp.json()
@@ -246,7 +256,7 @@ def check_meta() -> None:
             return
         record("meta_auth", "PASS",
                f"page token valid, expires_at={res.get('expires_at', 0)} "
-               f"scopes={','.join(res.get('scopes', [])[:8])}")
+               f"scopes({len(res.get('scopes', []))})={','.join(res.get('scopes', []))}")
 
         # 2) page identity + publishing permission
         page = GraphClient(config.fb_page_token).get(
@@ -258,9 +268,9 @@ def check_meta() -> None:
         # 3) insights read capability - exactly the metrics collect_insights() uses
         try:
             ins = GraphClient(config.fb_page_token).get(
-                f"{config.fb_page_id}/insights", metric="page_fans_total", period="lifetime")
+                f"{config.fb_page_id}/insights", metric="page_fans", period="day")
             record("facebook_insights", "PASS",
-                   f"read {len(ins.get('data', []))} metric series (page_fans_total)")
+                   f"read {len(ins.get('data', []))} metric series (page_fans)")
         except GraphError as exc:
             record("facebook_insights", "FAIL", str(exc))
 
@@ -283,7 +293,7 @@ def check_meta() -> None:
         # 5) IG insights read capability - the metric the analytics pipeline reads
         try:
             ig_ins = GraphClient(config.ig_token).get(
-                f"{config.ig_user_id}/insights", metric="follower_count", period="lifetime")
+                f"{config.ig_user_id}/insights", metric="follower_count", period="day")
             record("instagram_insights", "PASS",
                    f"read {len(ig_ins.get('data', []))} metric series (follower_count)")
         except GraphError as exc:
