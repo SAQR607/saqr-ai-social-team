@@ -39,6 +39,13 @@ jobs:
       PUBLISH_MODE: ${{ vars.PUBLISH_MODE || 'C' }}
       DRY_RUN: ${{ vars.DRY_RUN || '1' }}
       MEDIA_BASE_URL: ${{ vars.MEDIA_BASE_URL }}
+      # publish + insights read these; without them a real (DRY_RUN=0) publish
+      # task would die with "missing access token"
+      META_API_VERSION: ${{ vars.META_API_VERSION }}
+      FB_PAGE_ID: ${{ vars.FB_PAGE_ID }}
+      FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+      IG_USER_ID: ${{ vars.IG_USER_ID }}
+      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
       GH_DISPATCH_PAT: ${{ secrets.GH_DISPATCH_PAT }}
       UPDATE_JSON: ${{ github.event.inputs.update != '' && github.event.inputs.update || toJSON(github.event.client_payload.update) }}
     steps:
