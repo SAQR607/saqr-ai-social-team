@@ -10,7 +10,7 @@
 2. الطرفية متوافقة مع OpenAI:
    `LLM_GROQ_BASE_URL=https://api.groq.com/openai/v1`
 3. المجاني له حدود طلبات/دقيقة وتوكنز (تُعلن في الـ headers، نحترمها ونتcool-down عند 429).
-4. النموذج الافتراضي `llama-3.3-70b-versatile`، ويُغيَّر بـ `LLM_GROQ_MODEL`.
+4. النموذج الافتراضي `openai/gpt-oss-120b` (نماذج Llama صارت حصرياً للشركات على Groq — 404 على الخطة المجانية)، ويُغيَّر بـ `LLM_GROQ_MODEL`.
 
 ## 2. Cloudflare Workers AI (ثانوي)
 
@@ -29,7 +29,7 @@
 |---|---|
 | `LLM_PROVIDERS` | `groq,cloudflare` |
 | `LLM_GROQ_API_KEY` | مفتاح Groq |
-| `LLM_GROQ_MODEL` | `llama-3.3-70b-versatile` |
+| `LLM_GROQ_MODEL` | `openai/gpt-oss-120b` |
 | `LLM_CLOUDFLARE_ACCOUNT_ID` | معرّف الحساب |
 | `LLM_CLOUDFLARE_API_TOKEN` | توكن Workers AI |
 

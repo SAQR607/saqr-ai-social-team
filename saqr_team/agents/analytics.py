@@ -15,10 +15,10 @@ from .base import Agent
 from .schemas import AnalyticsFindings
 
 PLATFORM_METRICS = {
-    "facebook": ["post_impressions", "post_reactions_by_type_total", "post_comments",
-                 "post_shares", "page_fans"],
-    "instagram": ["impressions", "reach", "saves", "shares", "likes", "comments",
-                  "profile_visits", "follows"],
+    "facebook": ["post_media_view", "post_total_media_view_unique",
+                 "post_reactions_by_type_total", "post_clicks", "page_follows"],
+    "instagram": ["reach", "views", "saved", "shares", "likes", "comments",
+                  "profile_views", "follows"],
 }
 
 
@@ -66,7 +66,9 @@ class AnalyticsAgent(Agent):
             "SELECT platform, content_id, published_at FROM publish_log WHERE status='published'"
         )
         available = sorted({r["metric"] for r in rows})
-        missing = [m for m in {"saves", "shares", "reach"} if m not in available]
+        # IG's media metric is `saved`; treat it as the `saves` signal (never claim absent what exists)
+        signals = available + (["saves"] if "saved" in available else [])
+        missing = [m for m in {"saves", "shares", "reach"} if m not in signals]
 
         if not rows:
             return AnalyticsFindings(

@@ -176,15 +176,14 @@ def test_insights_read_only_what_meta_returns(db, meta):
         path = request.url.path
         if path.endswith("/POST1/insights"):
             return httpx.Response(200, json={"data": [
-                {"name": "post_impressions", "values": [{"value": 1200}]},
-                {"name": "post_comments", "values": [{"value": 7}]},
-                {"name": "post_shares", "values": [{"value": 3}]},
+                {"name": "post_media_view", "values": [{"value": 1200}]},
+                {"name": "post_clicks", "values": [{"value": 7}]},
             ]})
         if "PAGE123" in path:
             # Meta only answers the metric/period combination it still accepts
-            assert "metric=page_fans" in str(request.url)
+            assert "metric=page_follows" in str(request.url)
             assert "period=day" in str(request.url)
-            return httpx.Response(200, json={"data": [{"name": "page_fans",
+            return httpx.Response(200, json={"data": [{"name": "page_follows",
                                                        "values": [{"value": 512}]}]})
         return httpx.Response(404, json={"error": {"code": 100, "message": "nope"}})
 
@@ -192,9 +191,9 @@ def test_insights_read_only_what_meta_returns(db, meta):
                             ig=mock_client(lambda r: httpx.Response(200, json={"data": []})))
 
     metrics = {r["metric"]: r["value"] for r in rows if r["content_id"]}
-    assert metrics["post_impressions"] == 1200
-    assert "post_reactions_by_type_total" not in metrics  # Meta did not return it -> absent
-    assert any(r["metric"] == "page_fans" and r["value"] == 512 for r in rows)
+    assert metrics["post_media_view"] == 1200
+    assert "post_total_media_view_unique" not in metrics  # Meta did not return it -> absent
+    assert any(r["metric"] == "page_follows" and r["value"] == 512 for r in rows)
 
 
 def test_insights_without_published_posts_returns_nothing(db, meta):

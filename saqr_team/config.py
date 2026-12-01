@@ -76,7 +76,7 @@ class Config:
     # (secondary). Nothing else is added here - provider selection stays in
     # LLM_PROVIDERS and unknown names are simply not configured.
     DEFAULT_MODELS = {
-        "GROQ": "llama-3.3-70b-versatile",
+        "GROQ": "openai/gpt-oss-120b",
         "CLOUDFLARE": "@cf/zai-org/glm-4.7-flash",
     }
     DEFAULT_BASE_URLS = {

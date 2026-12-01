@@ -84,8 +84,9 @@ def check_env() -> None:
     if providers != "groq,cloudflare":
         missing.append(f"LLM_PROVIDERS={providers!r} (expected 'groq,cloudflare')")
     model = os.getenv("LLM_GROQ_MODEL", "")
-    if model != "llama-3.3-70b-versatile":
-        missing.append(f"LLM_GROQ_MODEL={model!r} (expected llama-3.3-70b-versatile)")
+    if model != "openai/gpt-oss-120b":
+        missing.append(f"LLM_GROQ_MODEL={model!r} (expected openai/gpt-oss-120b - "
+                       "llama-3.3-70b-versatile is Enterprise-only now)")
     if missing:
         record("environment", "FAIL", "missing/incorrect: " + ", ".join(missing))
     else:
@@ -165,10 +166,10 @@ def _complete(base: str, key: str, model: str, provider: str) -> None:
                 with httpx.Client(timeout=30) as http:
                     models = http.get(f"{base.rstrip('/')}/models",
                                       headers={"Authorization": f"Bearer {key}"}).json()
-                ids = [m.get("id") for m in models.get("data", [])][:30]
+                ids = [m.get("id") for m in models.get("data", [])][:40]
                 evidence += f" | available models for this key: {ids}"
-            except (httpx.HTTPError, ValueError, AttributeError):
-                pass
+            except Exception as exc:  # evidence must show WHY the listing failed too
+                evidence += f" | model listing failed: {type(exc).__name__}: {exc}"[:400]
         record(f"llm_{provider.lower()}", "FAIL", evidence)
         return
     try:
@@ -266,13 +267,26 @@ def check_meta() -> None:
                f"(configured {config.fb_page_id})")
 
         # 3) insights read capability - exactly the metrics collect_insights() uses
+        from saqr_team.platforms.insights import POST_METRICS, PROFILE_METRICS
+
+        fb_metric, _, fb_period = PROFILE_METRICS["facebook"]
         try:
             ins = GraphClient(config.fb_page_token).get(
-                f"{config.fb_page_id}/insights", metric="page_fans", period="day")
+                f"{config.fb_page_id}/insights", metric=fb_metric, period=fb_period)
+            series = len(ins.get("data", []))
+            note = "" if series else (" - empty (Page Insights need 100+ Page likes "
+                                      "per Meta's documented limit)")
             record("facebook_insights", "PASS",
-                   f"read {len(ins.get('data', []))} metric series (page_fans)")
+                   f"read {series} metric series ({fb_metric}/{fb_period}){note}")
         except GraphError as exc:
             record("facebook_insights", "FAIL", str(exc))
+
+        # 3b) post-level metrics against a REAL existing post (read-only).
+        #     One invalid name makes Meta reject the whole request (#100), so
+        #     this proves the exact POST_METRICS set before the first publish.
+        _probe_post_insights(GraphClient(config.fb_page_token), config.fb_page_id,
+                             POST_METRICS["facebook"], "facebook_post_insights",
+                             list_path=f"{config.fb_page_id}/posts")
 
         # 4) instagram identity + link to the page
         ig = GraphClient(config.ig_token).get(f"{config.ig_user_id}",
@@ -291,15 +305,51 @@ def check_meta() -> None:
             record("instagram_page_link", "FAIL", str(exc))
 
         # 5) IG insights read capability - the metric the analytics pipeline reads
+        ig_metric, _, ig_period = PROFILE_METRICS["instagram"]
         try:
             ig_ins = GraphClient(config.ig_token).get(
-                f"{config.ig_user_id}/insights", metric="follower_count", period="day")
+                f"{config.ig_user_id}/insights", metric=ig_metric, period=ig_period)
+            series = len(ig_ins.get("data", []))
+            note = "" if series else (" - empty (Meta hides follower_count below "
+                                      "100 followers - documented limit)")
             record("instagram_insights", "PASS",
-                   f"read {len(ig_ins.get('data', []))} metric series (follower_count)")
+                   f"read {series} metric series ({ig_metric}/{ig_period}){note}")
         except GraphError as exc:
             record("instagram_insights", "FAIL", str(exc))
+
+        # 5b) IG post-level metrics against REAL existing media (read-only)
+        _probe_post_insights(GraphClient(config.ig_token), config.ig_user_id,
+                             POST_METRICS["instagram"], "instagram_post_insights",
+                             list_path=f"{config.ig_user_id}/media")
     except GraphError as exc:
         record("meta_auth", "FAIL", str(exc))
+
+
+def _probe_post_insights(client, owner_id: str, wanted: list[str], label: str,
+                         *, list_path: str) -> None:
+    """Read one real post/media and request the exact metric set collect_insights
+    will send. SKIP (never FAIL) when the account has no content yet."""
+    from saqr_team.platforms.graph import GraphError
+
+    try:
+        listing = client.get(list_path, fields="id", limit=1)
+        items = listing.get("data") or []
+        if not items:
+            record(label, "SKIP", "no published content yet - metric set will be "
+                                  "verified by the first analytics run")
+            return
+        target = items[0]["id"]
+        payload = client.get(f"{target}/insights", metric=",".join(wanted))
+        returned = [d.get("name") for d in payload.get("data", [])]
+        absent = [m for m in wanted if m not in returned]
+        # Meta accepting the request proves the metric NAMES; empty data only
+        # means that post has no data yet (or no likes) - not a config defect
+        record(label, "PASS",
+               f"content {target}: Meta accepted the request; returned={returned}"
+               + (f"; not returned (no data yet)={absent}" if absent else ""))
+    except GraphError as exc:
+        # a #100 here means one of OUR metric names is wrong - fix insights.py
+        record(label, "FAIL", f"{exc} | requested={wanted}")
 
 
 def check_media() -> None:

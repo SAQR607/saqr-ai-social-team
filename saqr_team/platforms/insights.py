@@ -13,15 +13,21 @@ from ..db import Database, get_db
 from ..log import event
 from .graph import GraphClient, GraphError
 
+# One invalid metric makes Meta reject the WHOLE request (#100), so every name
+# here must be one Meta still serves (see docs/platforminsights deprecations):
+#   FB post_impressions/page_fans retired 2025-11-15 -> post_media_view/page_follows;
+#   IG media uses `saved` (not `saves`), `impressions` dead for media after 2024-07-02.
+# All FB entries are period=lifetime, all IG entries valid for FEED and REELS alike.
 POST_METRICS = {
-    "facebook": ["post_impressions", "post_reactions_by_type_total", "post_comments", "post_shares"],
-    "instagram": ["impressions", "reach", "saves", "shares", "likes", "comments"],
+    "facebook": ["post_media_view", "post_total_media_view_unique",
+                 "post_reactions_by_type_total", "post_clicks"],
+    "instagram": ["reach", "views", "saved", "shares", "likes", "comments"],
 }
 # profile-level metrics keyed by platform (content_id is NULL for these)
-# (metric, stored name, period): Meta retired page_fans_total on 2026-06-15 and
-# rejects period=lifetime for follower_count - day is what both accept now.
+# (metric, stored name, period): follower_count rejects period=lifetime,
+# and page_fans is retired - day is what both accept now.
 PROFILE_METRICS = {
-    "facebook": ("page_fans", "page_fans", "day"),
+    "facebook": ("page_follows", "page_follows", "day"),
     "instagram": ("follower_count", "follows", "day"),
 }
 

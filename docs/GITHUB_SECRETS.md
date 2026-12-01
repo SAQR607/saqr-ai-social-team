@@ -12,7 +12,7 @@
 | الاسم | من أين تحصل عليه | ملاحظات |
 |---|---|---|
 | `LLM_PROVIDERS` | `groq,cloudflare` | مزوّدان فقط: Groq أساسي + Cloudflare ثانوي |
-| `LLM_GROQ_API_KEY` | https://console.groq.com/keys (مجاني) | أضف `LLM_GROQ_MODEL` أيضاً (الافتراضي `llama-3.3-70b-versatile`) |
+| `LLM_GROQ_API_KEY` | https://console.groq.com/keys (مجاني) | أضف `LLM_GROQ_MODEL` أيضاً (الافتراضي `openai/gpt-oss-120b` — نماذج Llama صارت حصراً للشركات) |
 | `LLM_CLOUDFLARE_ACCOUNT_ID` | لوحة Cloudflare ← Workers AI | الباقي من `docs/LLM_PROVIDER_SETUP.md` |
 | `LLM_CLOUDFLARE_API_TOKEN` | بوابة Cloudflare (صلاحية Workers AI فقط) | لا يُسمح بخطة مدفوعة إطلاقاً |
 | `DB_URL` | قاعدة بيانات Turso (انظر §5) | بدونها يبدأ كل تشغيل في قاعدة مؤقتة |
