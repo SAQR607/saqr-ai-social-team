@@ -44,6 +44,21 @@ def test_invalid_model_output_raises_llm_error():
         router.complete_json(system="s", user="u", schema=Sample)
 
 
+def test_invalid_output_retries_then_succeeds():
+    """A model answering prose instead of JSON must retry, not kill the task."""
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(200, json={"choices": [{"message": {"content": "prose, no json"}}]})
+        return httpx.Response(200, json=OK_BODY)
+
+    result = _router(handler).complete_json(system="s", user="u", schema=Sample)
+    assert result.score == 7
+    assert calls["n"] == 2
+
+
 def test_falls_back_to_second_provider():
     calls: list[str] = []
 

@@ -133,11 +133,9 @@ class LLMRouter:
             task=task,
             temperature=temperature,
             want_json=True,
+            validate=lambda text: schema.model_validate(_extract_json(text)),
         )
-        try:
-            return schema.model_validate(_extract_json(payload))
-        except (ValidationError, LLMError, json.JSONDecodeError) as exc:
-            raise LLMError(f"structured output failed validation: {exc}") from exc
+        return payload
 
     def complete_text(
         self, *, system: str, user: str, task: str = "WRITE_AR", temperature: float = 0.7
@@ -147,8 +145,9 @@ class LLMRouter:
 
     # -- internals ----------------------------------------------------------
     def _complete(
-        self, *, system: str, user: str, task: str, temperature: float, want_json: bool
-    ) -> str:
+        self, *, system: str, user: str, task: str, temperature: float, want_json: bool,
+        validate: Callable[[str], Any] | None = None,
+    ) -> Any:
         if not self.providers:
             raise NoProviderError(
                 "no LLM provider configured - set LLM_PROVIDERS and LLM_<NAME>_API_KEY "
@@ -194,6 +193,18 @@ class LLMRouter:
                         break  # bad key/quota -> do not burn the retry budget
                     continue
                 if content:
+                    # a model that answers prose instead of JSON is a bad response:
+                    # retry the same provider, then fall through to the next one
+                    if validate is not None:
+                        try:
+                            return validate(content)
+                        except (ValidationError, LLMError, json.JSONDecodeError) as exc:
+                            rate_limited_only = False
+                            quota_all = False
+                            failures.append(f"{provider.name}#{attempt}: invalid output: {exc}")
+                            event("llm.invalid_output", provider=provider.name, task=task,
+                                  attempt=attempt, error=str(exc)[:200])
+                            continue
                     event("llm.ok", provider=provider.name, task=task, attempt=attempt)
                     return content
                 rate_limited_only = False
