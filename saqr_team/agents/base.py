@@ -70,11 +70,11 @@ class Agent:
     def ask(self, user: str, schema: type[T], *, temperature: float = 0.4,
             task: str | None = None) -> T:
         """Validated structured output. Raises LLMError when every provider fails."""
-        # models invent their own key names (production_list vs items, missing
-        # score) - naming the exact keys every time is cheaper than schema games
+        # the full JSON schema, not just key names: models were inventing nested
+        # fields (target_pct/description) because they never saw item requirements
         user = (
-            f"{user}\n\nأعد كائن JSON واحداً فقط بمفاتيح المخطط التالية بالضبط "
-            f"بلا استبدال: {', '.join(schema.model_fields)}."
+            f"{user}\n\nأعد كائن JSON واحد فقط مطابقاً لهذا المخطط حرفياً:\n"
+            f"{json.dumps(schema.model_json_schema(), ensure_ascii=False, indent=1)}"
         )
         result = self.router.complete_json(
             system=self.system_prompt(), user=user, schema=schema,
