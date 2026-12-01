@@ -124,7 +124,8 @@ class ExecutiveDirector(Agent):
             f"مقاييس ناقصة: {findings.metrics_missing}\n"
             "إذا كانت المقاييس ناقصة فقل ذلك صراحةً ولا تعتمد على تخمين.\n"
             "approved = true فقط إذا كان هناك دليل كافٍ، وrequired_changes = تعديل واحد قابل "
-            "للتنفيذ هذا الأسبوع، وissues ذكر ما ناقص من مقاييس.",
+            "للتنفيذ هذا الأسبوع، وissues ذكر ما ناقص من مقاييس، وscore = رقم من 0 إلى 100 "
+            "يعكس قوة الأدلة.",
             DirectorVerdict,
         )
         summary = f"مراجعة الأداء: score={text.score} · " + (text.required_changes or "بلا تعديل")

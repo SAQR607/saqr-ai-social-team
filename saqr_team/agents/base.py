@@ -70,6 +70,12 @@ class Agent:
     def ask(self, user: str, schema: type[T], *, temperature: float = 0.4,
             task: str | None = None) -> T:
         """Validated structured output. Raises LLMError when every provider fails."""
+        # models invent their own key names (production_list vs items, missing
+        # score) - naming the exact keys every time is cheaper than schema games
+        user = (
+            f"{user}\n\nأعد كائن JSON واحداً فقط بمفاتيح المخطط التالية بالضبط "
+            f"بلا استبدال: {', '.join(schema.model_fields)}."
+        )
         result = self.router.complete_json(
             system=self.system_prompt(), user=user, schema=schema,
             task=task or self.task, temperature=temperature,
