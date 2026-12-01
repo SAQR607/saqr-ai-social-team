@@ -20,7 +20,9 @@ from .brand import BRAND, VOICE_RULES
 T = TypeVar("T", bound=BaseModel)
 
 SKILL_ROOT = Path(__file__).resolve().parents[2] / ".opencode" / "skills"
-MAX_SKILL_CHARS = 2600  # per skill - enough for the method, small enough for the prompt
+# per skill - enough for the method, small enough for the prompt. 1500 (was 2600):
+# editorial loads 9 skills and Groq free tier rejects any request over 8000 tokens.
+MAX_SKILL_CHARS = 1500
 
 
 def load_skill(name: str) -> str:
