@@ -17,6 +17,7 @@ from saqr_team.agents.schemas import (
     AnalyticsFindings,
     CardSpec,
     ContentBrief,
+    DirectorVerdict,
     OpportunityDecision,
     PlatformPost,
     TrendAssessment,
@@ -205,6 +206,25 @@ def test_agent_registry_has_the_eight_agents():
         "executive", "trend", "editorial", "facebook", "instagram", "creative", "video",
         "analytics",
     }
+
+
+def test_schemas_coerce_the_shapes_production_models_actually_return():
+    """Live providers sent: verdict=SKIP, reasons as list, priority='High'/8,
+    issues as str, required_changes as list, plan items without take."""
+    t = TrendAssessment(title="t", summary="s", source_url="u", relevance=1,
+                        educational_value=1, content_potential=1,
+                        verdict="SKIP", reasons=["a", "b"])
+    assert t.verdict == "ARCHIVE" and t.reasons == "a · b"
+
+    d = OpportunityDecision(topic="x", reason="y", priority="High")
+    assert d.priority == 5 and d.take is False  # omitted take = no consent to produce
+    assert OpportunityDecision(topic="x", reason="y", priority=8).priority == 5
+
+    v = DirectorVerdict(approved=True, issues="one problem",
+                        required_changes=["fix a", "fix b"])
+    assert v.issues == ["one problem"]
+    assert v.required_changes == "fix a · fix b"
+    assert DirectorVerdict(approved=False).score == 0
 
 
 def test_system_prompt_carries_brand_and_skills():
