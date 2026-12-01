@@ -1,0 +1,18 @@
+# Temporary diagnostic: does ANY cron fire in this repository?
+# Delete after the probe run confirms the scheduler works (or doesn't).
+name: schedule-probe
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - run: echo "cron fired at $(date -u +%H:%M:%S) UTC event=$GITHUB_EVENT_NAME"
