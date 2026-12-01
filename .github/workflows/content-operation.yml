@@ -7,7 +7,14 @@ name: content-operation
 on:
   schedule:
     - cron: '7 * * * *'
-  workflow_dispatch: {}
+  # intel: true lets the owner start today's daily intelligence run manually
+  # (the schedule trigger is not firing in this repository - see report)
+  workflow_dispatch:
+    inputs:
+      intel:
+        description: "enqueue trend_scan + daily_plan + analytics now"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -59,7 +66,7 @@ jobs:
         run: python -m saqr_team.cli telegram-poll
       - name: enqueue the daily intelligence run (06:07 UTC = 08:07 Cairo)
         run: |
-          if [ "$(date -u +%H)" = "6" ]; then
+          if [ "$(date -u +%H)" = "6" ] || [ "${{ github.event.inputs.intel }}" = "true" ]; then
             python -m saqr_team.cli task-add trend_scan
             python -m saqr_team.cli task-add daily_plan
             python -m saqr_team.cli task-add analytics
