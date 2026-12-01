@@ -46,6 +46,11 @@ def cmd_status(_args) -> int:
         "paused": db.paused,
         "active_tasks": queue.active(),
         "recent_errors": queue.recent_errors(5),
+        # full tracebacks live in `errors.context_json` - tasks.error only has str(exc)
+        "error_details": db.query(
+            "SELECT component, message, context_json, created_at FROM errors"
+            " ORDER BY created_at DESC, id DESC LIMIT 3"
+        ),
         "content_by_status": db.query(
             "SELECT status, COUNT(*) AS n FROM content_items GROUP BY status ORDER BY n DESC"
         ),

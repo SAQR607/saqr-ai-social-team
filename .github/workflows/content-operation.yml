@@ -69,6 +69,9 @@ jobs:
       - name: drain the queue
         id: drain
         run: python -m saqr_team.cli task-run --limit 15
+      - name: queue + error status (tracebacks of failed tasks, always visible)
+        if: always()
+        run: python -m saqr_team.cli status
       - name: flush pending replies to the owner
         if: always()
         run: python -m saqr_team.cli telegram-flush
