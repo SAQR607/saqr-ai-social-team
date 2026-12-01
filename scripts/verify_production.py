@@ -42,7 +42,7 @@ def redact(text: str) -> str:
 def record(component: str, status: str, evidence: str) -> None:
     REPORT.append({"component": component, "status": status,
                    "evidence": redact(evidence)[:600]})
-    print(f"[{status}] {component}: {redact(evidence)[:400]}", flush=True)
+    print(f"[{status}] {component}: {redact(evidence)[:600]}", flush=True)
 
 
 def _secrets_from_env() -> None:
@@ -276,14 +276,16 @@ def check_meta() -> None:
                    "(docs/META_SETUP.md §3)")
         used = GraphClient(f"{config.meta_app_id}|{config.meta_app_secret}").get(
             "debug_token", input_token=eff)
-        used_scopes = set((used.get("data") or {}).get("scopes", []))
-        if "pages_manage_posts" in used_scopes:
-            record("facebook_publish_scope", "PASS",
-                   "pages_manage_posts granted on the token in use")
-        else:
-            record("facebook_publish_scope", "FAIL",
-                   "pages_manage_posts missing on the token in use - the first FB publish "
-                   "would fail #10 (add it: App Review -> Permissions and Features)")
+        # page-token debug can omit `scopes`; fall back to the stored token's
+        # (user tokens always report them) so an omitted field can't fake a FAIL
+        used_scopes = set((used.get("data") or {}).get("scopes") or [])
+        stored_scopes = set(res.get("scopes") or [])
+        scopes = used_scopes or stored_scopes
+        has_posts = "pages_manage_posts" in scopes
+        record("facebook_publish_scope", "PASS" if has_posts else "FAIL",
+               f"pages_manage_posts {'granted' if has_posts else 'missing'} "
+               f"(from {'page-token debug' if used_scopes else 'stored-token debug'}; "
+               f"stored_scopes={len(stored_scopes)} page_scopes={len(used_scopes)})")
 
         # 2b) page identity + publishing permission
         page = GraphClient(eff).get(
