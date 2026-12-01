@@ -99,6 +99,16 @@ def cmd_telegram_handle(args) -> int:
     return 0 if result.get("status") in {"done", "duplicate"} else 1
 
 
+def cmd_telegram_flush(_args) -> int:
+    """Deliver every reply the pipelines wrote to telegram_replies (director answers,
+    approval requests). Safe to run after every drain: sent rows are never re-sent."""
+    from .bot.telegram import flush_pending
+
+    result = flush_pending()
+    print(_json(result))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     # Windows consoles default to cp1252 and crash on Arabic output
     for stream in (sys.stdout, sys.stderr):
@@ -131,11 +141,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--payload", default="", help="JSON update (or pipe on stdin)")
     p.add_argument("--no-send", action="store_true", help="compute replies without calling Telegram")
 
+    sub.add_parser("telegram-flush", help="send pending replies (director answers, approval asks)")
+
     args = parser.parse_args(argv)
     handler = {
         "migrate": cmd_migrate, "health": cmd_health, "status": cmd_status,
         "mode": cmd_mode, "task-add": cmd_task_add, "task-run": cmd_task_run,
         "plan-sample": cmd_plan_sample, "telegram-handle": cmd_telegram_handle,
+        "telegram-flush": cmd_telegram_flush,
     }[args.command]
     return handler(args)
 

@@ -86,6 +86,59 @@ def test_callback_view_then_approve(owner):
                                                           "message": {"chat": {"id": OWNER}}}})[0]
     assert "تمت الموافقة" in approved.text
     assert owner.one("SELECT approval FROM content_items WHERE id=?", (cid,))["approval"] == "approved"
+    # approval must TRIGGER publishing - an approved item that never publishes is a dead end
+    queued = owner.query("SELECT type, payload_json FROM tasks WHERE content_id=? AND status='queued'",
+                         (cid,))
+    assert any(q["type"] == "publish" for q in queued)
+
+
+def test_approval_gate_notifies_the_owner_in_telegram(owner, monkeypatch):
+    from saqr_team.orchestrator import pipelines
+    from saqr_team.orchestrator.pipelines import gate_after_production
+
+    monkeypatch.setattr(pipelines.config, "telegram_owner_chat_id", OWNER)
+    store = ContentStore(owner)
+    cid = store.create(pillar="P1", topic="شرح Python", platform="both", format="post", objective="o")
+    for status in (ContentStatus.RESEARCHED, ContentStatus.PLANNED, ContentStatus.DRAFTING,
+                   ContentStatus.QUALITY_CHECK):
+        store.transition(cid, status, note="walk")
+
+    gate = gate_after_production(store, cid)
+    assert gate["gate"] == "pending_approval"
+    row = owner.one("SELECT chat_id, text, status FROM telegram_replies ORDER BY id DESC")
+    assert row["chat_id"] == OWNER and row["status"] == "pending"
+    assert f"/approve {cid}" in row["text"]
+    # a second gate call (task retry) must not spam the owner again
+    before = owner.one("SELECT COUNT(*) AS n FROM telegram_replies")["n"]
+    gate_after_production(store, cid)
+    assert owner.one("SELECT COUNT(*) AS n FROM telegram_replies")["n"] == before
+
+
+def test_mode_a_auto_approve_gate_reports_approved(owner):
+    from saqr_team.orchestrator.pipelines import gate_after_production
+
+    owner.set_setting("publish_mode", "A")
+    store = ContentStore(owner)
+    cid = store.create(pillar="P1", topic="x", platform="facebook", format="post", objective="o")
+    for status in (ContentStatus.RESEARCHED, ContentStatus.PLANNED, ContentStatus.DRAFTING,
+                   ContentStatus.QUALITY_CHECK):
+        store.transition(cid, status, note="walk")
+    assert gate_after_production(store, cid)["gate"] == "approved"
+    assert store.get(cid)["status"] == ContentStatus.APPROVED
+
+
+def test_flush_pending_is_safe_without_token_or_rows(owner):
+    from saqr_team.bot.telegram import flush_pending
+
+    assert flush_pending(db=owner) == {"pending": 0, "sent": 0}
+    owner.execute(
+        "INSERT INTO telegram_replies(chat_id, text, status, sent_at) VALUES(?,?,?,NULL)",
+        ("123", "أجوبة", "pending"),
+    )
+    # tests have no bot token: the row must stay pending (never marked sent, never lost)
+    result = flush_pending(db=owner, token="")
+    assert result == {"pending": 1, "sent": 0}
+    assert owner.one("SELECT status FROM telegram_replies")["status"] == "pending"
 
 
 def test_illegal_approval_is_refused_not_crashed(owner):

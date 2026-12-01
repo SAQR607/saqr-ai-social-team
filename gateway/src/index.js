@@ -3,7 +3,7 @@
  *
  *   Telegram --> validate secret --> validate owner chat id --> acknowledge
  *                                          |
- *                                          +--> GitHub repository_dispatch (telegram_update)
+ *                                          +--> GitHub repository_dispatch (telegram-update)
  *
  * GitHub Actions then runs the real command handler in Python and replies itself.
  * Anything that fails to dispatch returns 500 so Telegram retries; the database
@@ -104,7 +104,7 @@ export default {
           "content-type": "application/json",
           "x-github-api-version": "2022-11-28",
         },
-        body: JSON.stringify({ event_type: "telegram_update", client_payload: { update: payload } }),
+        body: JSON.stringify({ event_type: "telegram-update", client_payload: { update: payload } }),
       }
     );
 

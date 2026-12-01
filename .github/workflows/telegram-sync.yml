@@ -1,5 +1,6 @@
-# Executes ONE Telegram update forwarded by the gateway (repository_dispatch).
-# Lightweight: no agents, no rendering. Heavy work is queued and picked up elsewhere.
+# Executes ONE Telegram update forwarded by the gateway (repository_dispatch),
+# then drains the task queue (so the Executive Director actually answers) and
+# flushes pending replies to the owner's chat.
 name: telegram-sync
 
 on:
@@ -13,7 +14,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: telegram-sync
@@ -22,19 +23,23 @@ concurrency:
 jobs:
   handle:
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 10
     env:
       TZ_NAME: Africa/Cairo
       SAQR_ENV: production
       DB_URL: ${{ secrets.DB_URL || 'file:saqr.db' }}
       DB_AUTH_TOKEN: ${{ secrets.DB_AUTH_TOKEN }}
-      LLM_PROVIDERS: ${{ secrets.LLM_PROVIDERS }}
-      LLM_GEMINI_BASE_URL: ${{ secrets.LLM_GEMINI_BASE_URL }}
-      LLM_GEMINI_API_KEY: ${{ secrets.LLM_GEMINI_API_KEY }}
-      LLM_GEMINI_MODEL: ${{ secrets.LLM_GEMINI_MODEL }}
+      LLM_PROVIDERS: ${{ vars.LLM_PROVIDERS || 'groq,cloudflare' }}
+      LLM_GROQ_API_KEY: ${{ secrets.LLM_GROQ_API_KEY }}
+      LLM_GROQ_MODEL: ${{ vars.LLM_GROQ_MODEL }}
+      LLM_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.LLM_CLOUDFLARE_ACCOUNT_ID }}
+      LLM_CLOUDFLARE_API_TOKEN: ${{ secrets.LLM_CLOUDFLARE_API_TOKEN }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_OWNER_CHAT_ID: ${{ secrets.TELEGRAM_OWNER_CHAT_ID }}
-      PUBLISH_MODE: ${{ secrets.PUBLISH_MODE || 'C' }}
+      PUBLISH_MODE: ${{ vars.PUBLISH_MODE || 'C' }}
+      DRY_RUN: ${{ vars.DRY_RUN || '1' }}
+      MEDIA_BASE_URL: ${{ vars.MEDIA_BASE_URL }}
+      GH_DISPATCH_PAT: ${{ secrets.GH_DISPATCH_PAT }}
       UPDATE_JSON: ${{ github.event.inputs.update != '' && github.event.inputs.update || toJSON(github.event.client_payload.update) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,3 +60,26 @@ jobs:
           fi
       - name: handle update
         run: python -m saqr_team.cli telegram-handle --payload "$UPDATE_JSON"
+      - name: drain the queue (director answers, approvals, publishing)
+        run: python -m saqr_team.cli task-run --limit 10
+      - name: flush pending replies to the owner
+        if: always()
+        run: python -m saqr_team.cli telegram-flush
+      - name: deliver generated media to the Pages output directory
+        if: always()
+        run: |
+          shopt -s nullglob
+          files=(assets/generated/*.png)
+          if [ ${#files[@]} -eq 0 ]; then echo "no generated media"; exit 0; fi
+          mkdir -p media_public
+          cp assets/generated/*.png media_public/
+          git config user.name "saqr-media-sync"
+          git config user.email "saqr-media-sync@users.noreply.github.com"
+          git add media_public
+          if git diff --cached --quiet; then
+            echo "media already delivered"
+          else
+            git commit -m "media: deliver generated assets to Pages"
+            git push "https://x-access-token:${GH_DISPATCH_PAT}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main \
+              || git push origin HEAD:main
+          fi

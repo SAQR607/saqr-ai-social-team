@@ -1,0 +1,85 @@
+# The real content operation: hourly queue drain, daily intelligence run,
+# reply flushing, and media delivery to the Pages output directory.
+#
+# One schedule only - hourly at :07 UTC (09:07 Cairo) - so every message,
+# approval and production task is picked up within the hour, and the daily
+# plan/trend/analytics tasks are enqueued inside the same run (06 UTC daily).
+name: content-operation
+
+on:
+  schedule:
+    - cron: '7 * * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: content-operation
+  cancel-in-progress: false
+
+jobs:
+  operate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TZ_NAME: Africa/Cairo
+      SAQR_ENV: production
+      DB_URL: ${{ secrets.DB_URL || 'file:saqr.db' }}
+      DB_AUTH_TOKEN: ${{ secrets.DB_AUTH_TOKEN }}
+      LLM_PROVIDERS: ${{ vars.LLM_PROVIDERS || 'groq,cloudflare' }}
+      LLM_GROQ_API_KEY: ${{ secrets.LLM_GROQ_API_KEY }}
+      LLM_GROQ_MODEL: ${{ vars.LLM_GROQ_MODEL }}
+      LLM_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.LLM_CLOUDFLARE_ACCOUNT_ID }}
+      LLM_CLOUDFLARE_API_TOKEN: ${{ secrets.LLM_CLOUDFLARE_API_TOKEN }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_OWNER_CHAT_ID: ${{ secrets.TELEGRAM_OWNER_CHAT_ID }}
+      PUBLISH_MODE: ${{ vars.PUBLISH_MODE || 'C' }}
+      DRY_RUN: ${{ vars.DRY_RUN || '1' }}
+      MEDIA_BASE_URL: ${{ vars.MEDIA_BASE_URL }}
+      GH_DISPATCH_PAT: ${{ secrets.GH_DISPATCH_PAT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: install
+        run: pip install -r requirements.txt
+      - name: secrets are masked
+        run: echo "::add-mask::${TELEGRAM_BOT_TOKEN:-dummy}" ; echo "::add-mask::${DB_AUTH_TOKEN:-dummy}"
+      - name: migrate
+        run: python -m saqr_team.cli migrate
+      - name: enqueue the daily intelligence run (06:07 UTC = 08:07 Cairo)
+        run: |
+          if [ "$(date -u +%H)" = "6" ]; then
+            python -m saqr_team.cli task-add trend_scan
+            python -m saqr_team.cli task-add daily_plan
+            python -m saqr_team.cli task-add analytics
+          else
+            echo "not the daily hour - skipping intel enqueue"
+          fi
+      - name: drain the queue
+        id: drain
+        run: python -m saqr_team.cli task-run --limit 15
+      - name: flush pending replies to the owner
+        if: always()
+        run: python -m saqr_team.cli telegram-flush
+      - name: deliver generated media to the Pages output directory
+        if: always()
+        run: |
+          shopt -s nullglob
+          files=(assets/generated/*.png)
+          if [ ${#files[@]} -eq 0 ]; then echo "no generated media"; exit 0; fi
+          mkdir -p media_public
+          cp assets/generated/*.png media_public/
+          git config user.name "saqr-media-sync"
+          git config user.email "saqr-media-sync@users.noreply.github.com"
+          git add media_public
+          if git diff --cached --quiet; then
+            echo "media already delivered"
+          else
+            git commit -m "media: deliver generated assets to Pages"
+            git push "https://x-access-token:${GH_DISPATCH_PAT}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main \
+              || git push origin HEAD:main   # PAT missing: fall back to the job token
+          fi

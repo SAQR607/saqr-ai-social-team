@@ -191,6 +191,8 @@ def _item_action(db: Database, action: str, content_id: str, reason: str = "") -
         if action == "approve":
             store.set_approval(content_id, Approval.APPROVED)
             store.transition(content_id, ContentStatus.APPROVED, note=f"owner approved: {reason or 'ok'}")
+            # approval is the publish trigger in modes A/C - without this the item waits forever
+            TaskQueue(db).add("publish", {"content_id": content_id}, content_id=content_id)
             return Reply(f"✅ تمت الموافقة على {content_id} — سيُنشر في الدورة القادمة.")
         if action == "reject":
             store.set_approval(content_id, Approval.REJECTED)
@@ -268,10 +270,10 @@ def handle(update: dict[str, Any], db: Database | None = None) -> list[Reply]:
         action = {"/approve": "approve", "/reject": "reject", "/revise": "revise"}[cmd]
         return [_item_action(db, action, arg, reason)]
 
-    # Anything else goes to the Executive Director (Phase 5 registers the handler).
+    # Anything else goes to the Executive Director.
     return [
         Reply(
-            "📨 وصلت رسالتك إلى المدير التنفيذي. سيجيب عليها فور تفعيل وكلاء المرحلة 5.",
+            "📨 وصلت رسالتك إلى المدير التنفيذي — سيجيب عليك هنا بعد تنفيذ المهمة.",
             enqueue=[("director_message", {"text": raw})],
         )
     ]

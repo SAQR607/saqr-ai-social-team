@@ -89,8 +89,25 @@ def gate_after_production(store: ContentStore, content_id: str) -> dict[str, str
             return {"gate": "approved"}
         store.transition(content_id, ContentStatus.PENDING_APPROVAL, note="waiting for owner")
         store.set_approval(content_id, Approval.REQUIRED)
+        _notify_approval_needed(store.db, item)
         return {"gate": "pending_approval"}
     return {"gate": str(status)}
+
+
+def _notify_approval_needed(db: Any, item: dict[str, Any]) -> None:
+    """The owner must be asked in Telegram - approval silently waiting in a table is useless."""
+    chat = config.telegram_owner_chat_id or "unknown"
+    text = (
+        f"📎 محتوى بانتظار موافقتك\n"
+        f"{item['id']} · {item['topic'][:70]}\n"
+        f"المنصة: {item['platform']} · العنصر: {item.get('format') or 'post'}\n\n"
+        f"اكتب: /approve {item['id']}  أو  /reject {item['id']}\n"
+        f"(أو افتح الرسالة وأزرار الموافقة)"
+    )
+    db.execute(
+        "INSERT INTO telegram_replies(chat_id, text, status, sent_at) VALUES(?,?,?,NULL)",
+        (chat, text, "pending"),
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -199,6 +216,8 @@ def _design(task: dict[str, Any], queue: TaskQueue) -> dict[str, Any]:
         event("pipeline.design", content_id=content_id, gate="waiting")
         return {"graphic": str(path), "gate": "waiting"}
     gate = gate_after_production(store, content_id)
+    if gate.get("gate") == "approved":
+        queue.add("publish", {"content_id": content_id}, content_id=content_id)
     event("pipeline.design", content_id=content_id, gate=gate.get("gate"))
     return {"graphic": str(path), **gate}
 
@@ -233,6 +252,8 @@ def _render_video(task: dict[str, Any], queue: TaskQueue) -> dict[str, Any]:
     if pending_siblings(db, content_id):
         return {"job": str(job_path), "render": render, "gate": "waiting"}
     gate = gate_after_production(store, content_id)
+    if gate.get("gate") == "approved":
+        queue.add("publish", {"content_id": content_id}, content_id=content_id)
     event("pipeline.render_video", content_id=content_id, gate=gate.get("gate"),
           dispatched=render.get("dispatched"))
     return {"job": str(job_path), "render": render, **gate}

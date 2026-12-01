@@ -1,4 +1,4 @@
-import { test } from "node:test";
+﻿import { test } from "node:test";
 import assert from "node:assert/strict";
 
 const gateway = (await import(new URL("../src/index.js", import.meta.url).href)).default;
@@ -75,7 +75,7 @@ test("forwards an authorised command to GitHub Actions", async () => {
   const dispatch = calls.find((c) => c.url.includes("/dispatches"));
   assert.ok(dispatch, "dispatch call missing");
   const payload = JSON.parse(dispatch.init.body);
-  assert.equal(payload.event_type, "telegram_update");
+  assert.equal(payload.event_type, "telegram-update");
   assert.equal(payload.client_payload.update.update_id, 42);
   assert.equal(payload.client_payload.update.message.text, "/status");
   assert.match(dispatch.init.headers.authorization, /Bearer ghp_dummy/);

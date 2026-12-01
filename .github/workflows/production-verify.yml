@@ -1,0 +1,65 @@
+# One-shot production verification with the real secrets (Stage A validation).
+# Never publishes anything: read-only Meta calls, tiny LLM pings, one Telegram
+# test message when --send-test is passed.
+name: production-verify
+
+on:
+  workflow_dispatch:
+    inputs:
+      send_test:
+        description: 'Send ONE connection-test message to the owner chat'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TZ_NAME: Africa/Cairo
+      SAQR_ENV: production
+      DB_URL: ${{ secrets.DB_URL }}
+      DB_AUTH_TOKEN: ${{ secrets.DB_AUTH_TOKEN }}
+      LLM_PROVIDERS: ${{ vars.LLM_PROVIDERS }}
+      LLM_GROQ_API_KEY: ${{ secrets.LLM_GROQ_API_KEY }}
+      LLM_GROQ_MODEL: ${{ vars.LLM_GROQ_MODEL }}
+      LLM_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.LLM_CLOUDFLARE_ACCOUNT_ID }}
+      LLM_CLOUDFLARE_API_TOKEN: ${{ secrets.LLM_CLOUDFLARE_API_TOKEN }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_OWNER_CHAT_ID: ${{ secrets.TELEGRAM_OWNER_CHAT_ID }}
+      TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+      GH_DISPATCH_PAT: ${{ secrets.GH_DISPATCH_PAT }}
+      META_APP_ID: ${{ vars.META_APP_ID }}
+      META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+      FB_PAGE_ID: ${{ vars.FB_PAGE_ID }}
+      FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+      IG_USER_ID: ${{ vars.IG_USER_ID }}
+      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+      META_API_VERSION: ${{ vars.META_API_VERSION }}
+      PUBLISH_MODE: ${{ vars.PUBLISH_MODE }}
+      DRY_RUN: ${{ vars.DRY_RUN }}
+      MEDIA_BASE_URL: ${{ vars.MEDIA_BASE_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: install
+        run: pip install -r requirements.txt
+      - name: mask secrets in the log
+        run: |
+          for v in TELEGRAM_BOT_TOKEN DB_AUTH_TOKEN LLM_GROQ_API_KEY LLM_CLOUDFLARE_API_TOKEN \
+                   FB_PAGE_ACCESS_TOKEN IG_ACCESS_TOKEN META_APP_SECRET GH_DISPATCH_PAT \
+                   TELEGRAM_WEBHOOK_SECRET; do
+            eval "val=\${$v:-}"
+            if [ -n "$val" ]; then echo "::add-mask::$val"; fi
+          done
+      - name: verify production integrations
+        run: >
+          python scripts/verify_production.py
+          ${{ inputs.send_test == true && '--send-test' || '' }}
