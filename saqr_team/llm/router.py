@@ -109,7 +109,9 @@ class LLMRouter:
         usage_recorder: Callable[..., None] | None = None,
     ) -> None:
         self.providers = list(providers if providers is not None else providers_from_env())
-        self._client = client or httpx.Client(timeout=60.0)
+        # 120s: Cloudflare Workers AI needs >60s for the big editorial prompts
+        # (WRITE_AR) - at 60s every fallback attempt died on ReadTimeout
+        self._client = client or httpx.Client(timeout=120.0)
         self.retry_limit = retry_limit if retry_limit is not None else config.llm_retry_limit
         # None = don't touch the DB (unit tests); build_router() wires the real one
         self.usage_recorder = usage_recorder
