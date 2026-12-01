@@ -57,6 +57,19 @@ def test_gives_up_after_max_attempts(db):
     assert queue.recent_errors()
 
 
+def test_requeue_failed_resets_attempts_so_a_fixed_task_runs_again(db):
+    queue = TaskQueue(db)
+    task_id = queue.add("health_check", max_attempts=1)
+    queue.claim()
+    queue.fail(task_id, "boom")
+    assert queue.requeue_failed(task_id) == 1
+    task = queue.claim()
+    assert task["id"] == task_id
+    assert task["attempts"] == 1  # counter reset - fresh budget after the fix
+    # only failed tasks move; done/queued tasks are untouched
+    assert queue.requeue_failed("TSK-nope") == 0
+
+
 def test_unknown_task_type_is_recorded_not_raised(db):
     TaskQueue(db).add("does_not_exist")
     outcome = run_one()

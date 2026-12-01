@@ -104,6 +104,19 @@ def test_strategic_memory_seeds_from_brand_and_visual_docs(db):
     assert memory.strategic_all(db)["brand_profile"] == "edited-by-human"
 
 
+def test_strategic_seed_survives_uppercase_declared_key(db):
+    """Production Turso declares the column as `KEY`; SQLite preserves the
+    declared case in cursor description, so reads must not KeyError."""
+    db.execute("DROP TABLE IF EXISTS strategic_memories")
+    db.execute(
+        'CREATE TABLE strategic_memories (KEY TEXT PRIMARY KEY, '
+        'value_json TEXT NOT NULL DEFAULT "{}", source TEXT NOT NULL DEFAULT "", '
+        'updated_at TEXT NOT NULL DEFAULT (datetime(\'now\')))'
+    )
+    memory.ensure_strategic_seed(db)  # must not raise KeyError: 'key'
+    assert "brand_profile" in memory.strategic_all(db)
+
+
 def test_agent_memory_isolation(db):
     memory.remember(db, "executive", "decision_style", "concise")
     assert memory.recall(db, "executive") == {"decision_style": "concise"}

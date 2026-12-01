@@ -65,7 +65,10 @@ class Database:
     @staticmethod
     def _rows(cur) -> list[Row]:
         description = getattr(cur, "description", None) or ()
-        cols = [c[0] for c in description]
+        # SQLite preserves the DECLARED column case (production strategic_memories
+        # returns 'KEY'); row lookups are lowercase everywhere - normalize here
+        # so one odd table can't KeyError the whole pipeline.
+        cols = [str(c[0]).lower() for c in description]
         return [dict(zip(cols, r, strict=False)) for r in cur.fetchall()]
 
     def query(self, sql: str, params: Sequence[Any] = ()) -> list[Row]:

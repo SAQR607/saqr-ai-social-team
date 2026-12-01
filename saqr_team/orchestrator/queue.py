@@ -83,6 +83,16 @@ class TaskQueue:
             out["attempts"] = attempts
         return out
 
+    def requeue_failed(self, task_id: str | None = None) -> int:
+        """Put parked-failed tasks back in the queue (operator action after a bugfix)."""
+        if task_id:
+            return self.db.execute(
+                "UPDATE tasks SET status='queued', attempts=0, error=NULL, updated_at=? "
+                "WHERE id=? AND status='failed'", (_now(), task_id))
+        return self.db.execute(
+            "UPDATE tasks SET status='queued', attempts=0, error=NULL, updated_at=? "
+            "WHERE status='failed'", (_now(),))
+
     def requeue_stale(self, minutes: int = 60) -> int:
         """Requeue tasks stuck in 'running' (their workflow was killed).
 

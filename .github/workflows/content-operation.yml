@@ -66,6 +66,11 @@ jobs:
           else
             echo "not the daily hour - skipping intel enqueue"
           fi
+      # operator requeue after a bugfix: only on manual dispatch, never on the
+      # hourly schedule (otherwise a permanently failing task would loop forever)
+      - name: requeue parked-failed tasks (manual dispatch only)
+        if: github.event_name == 'workflow_dispatch'
+        run: python -m saqr_team.cli task-requeue || true
       - name: drain the queue
         id: drain
         run: python -m saqr_team.cli task-run --limit 15

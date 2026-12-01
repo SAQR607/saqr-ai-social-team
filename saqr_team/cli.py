@@ -83,6 +83,12 @@ def cmd_task_run(args) -> int:
     return 0 if summary["failed"] == 0 else 1
 
 
+def cmd_task_requeue(args) -> int:
+    count = TaskQueue(get_db()).requeue_failed(args.id)
+    print(_json({"requeued": count}))
+    return 0 if count else 1
+
+
 def cmd_plan_sample(_args) -> int:
     """Smoke test for the editorial pipeline: one draft item end to end."""
     store = ContentStore(get_db())
@@ -199,6 +205,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--type", default=None)
     p.add_argument("--limit", type=int, default=20)
 
+    p = sub.add_parser("task-requeue", help="put parked-failed tasks back in the queue")
+    p.add_argument("--id", default=None, help="task id (default: all failed)")
+
     sub.add_parser("plan-sample", help="create one sample content item (smoke test)")
 
     p = sub.add_parser("telegram-handle", help="execute one Telegram update from the gateway")
@@ -212,6 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     handler = {
         "migrate": cmd_migrate, "health": cmd_health, "status": cmd_status,
         "mode": cmd_mode, "task-add": cmd_task_add, "task-run": cmd_task_run,
+        "task-requeue": cmd_task_requeue,
         "plan-sample": cmd_plan_sample, "telegram-handle": cmd_telegram_handle,
         "telegram-flush": cmd_telegram_flush, "telegram-poll": cmd_telegram_poll,
     }[args.command]
