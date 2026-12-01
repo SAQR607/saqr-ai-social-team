@@ -141,6 +141,57 @@ def test_flush_pending_is_safe_without_token_or_rows(owner):
     assert owner.one("SELECT status FROM telegram_replies")["status"] == "pending"
 
 
+def test_poll_once_reads_updates_and_advances_the_offset(owner, monkeypatch):
+    """Inbound without a webhook: updates flow through the real handler once."""
+    import httpx
+
+    import saqr_team.bot.telegram as tg
+    from saqr_team.cli import _poll_once
+
+    monkeypatch.setattr(commands.config, "telegram_token", "123456:TEST-TOKEN-VALUE")
+    monkeypatch.setattr(commands.config, "telegram_owner_chat_id", OWNER)
+    monkeypatch.setattr(tg, "send", lambda chat, replies, token=None: len(replies))
+    owner.set_setting("telegram_offset", "5")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("getWebhookInfo"):
+            return httpx.Response(200, json={"ok": True, "result": {"url": ""}})
+        assert "offset=5" in str(request.url)  # the stored high-water mark is sent back
+        return httpx.Response(200, json={
+            "ok": True,
+            "result": [{"update_id": 5, "message": {"chat": {"id": OWNER},
+                                                    "text": "/status",
+                                                    "from": {"id": OWNER}}}],
+        })
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    result = _poll_once(http, owner, "123456:TEST-TOKEN-VALUE")
+    assert result["status"] == "ok" and result["received"] == 1
+    assert owner.get_setting("telegram_offset") == "6"          # crash-safe high-water mark
+    row = owner.one("SELECT status, text FROM telegram_commands WHERE update_id=5")
+    assert row and row["text"] == "/status"                      # executed exactly once
+    # second poll with the advanced offset returns nothing new
+    http2 = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json={"ok": True, "result": []})))
+    assert _poll_once(http2, owner, "123456:TEST-TOKEN-VALUE")["received"] == 0
+
+
+def test_poll_once_defers_to_an_active_webhook(owner, monkeypatch):
+    import httpx
+
+    from saqr_team.cli import _poll_once
+
+    monkeypatch.setattr(commands.config, "telegram_token", "123456:TEST-TOKEN-VALUE")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={
+            "ok": True, "result": {"url": "https://gw.example.workers.dev/"}})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    result = _poll_once(http, owner, "123456:TEST-TOKEN-VALUE")
+    assert result["status"] == "webhook_active"  # getUpdates is never called (409 guard)
+
+
 def test_illegal_approval_is_refused_not_crashed(owner):
     cid = ContentStore(owner).create(pillar="P1", topic="x", platform="facebook",
                                      format="post", objective="o")

@@ -141,7 +141,7 @@ def _complete(base: str, key: str, model: str, provider: str) -> None:
     payload = {
         "model": model,
         "messages": [{"role": "user", "content": "Reply with the single word: pong"}],
-        "max_tokens": 10,
+        "max_tokens": 64,
         "temperature": 0,
     }
     started = time.monotonic()
@@ -167,6 +167,9 @@ def _complete(base: str, key: str, model: str, provider: str) -> None:
         usage = data.get("usage") or {}
     except (KeyError, IndexError, ValueError, TypeError) as exc:
         record(f"llm_{provider.lower()}", "FAIL", f"unparseable response: {exc}")
+        return
+    if not content or not str(content).strip():
+        record(f"llm_{provider.lower()}", "FAIL", f"empty content in response: {str(data)[:200]}")
         return
     record(f"llm_{provider.lower()}", "PASS",
            f"model={data.get('model', model)} reply={str(content).strip()[:40]!r} "
@@ -252,12 +255,12 @@ def check_meta() -> None:
                f"page id={page.get('id')} name={page.get('name')!r} "
                f"(configured {config.fb_page_id})")
 
-        # 3) insights read capability
+        # 3) insights read capability - exactly the metrics collect_insights() uses
         try:
             ins = GraphClient(config.fb_page_token).get(
-                f"{config.fb_page_id}/insights", metric="page_impressions", period="day")
+                f"{config.fb_page_id}/insights", metric="page_fans_total", period="lifetime")
             record("facebook_insights", "PASS",
-                   f"read {len(ins.get('data', []))} metric series")
+                   f"read {len(ins.get('data', []))} metric series (page_fans_total)")
         except GraphError as exc:
             record("facebook_insights", "FAIL", str(exc))
 
@@ -277,12 +280,12 @@ def check_meta() -> None:
         except GraphError as exc:
             record("instagram_page_link", "FAIL", str(exc))
 
-        # 5) IG insights read capability
+        # 5) IG insights read capability - the metric the analytics pipeline reads
         try:
             ig_ins = GraphClient(config.ig_token).get(
-                f"{config.ig_user_id}/insights", metric="impressions", period="day")
+                f"{config.ig_user_id}/insights", metric="follower_count", period="lifetime")
             record("instagram_insights", "PASS",
-                   f"read {len(ig_ins.get('data', []))} metric series")
+                   f"read {len(ig_ins.get('data', []))} metric series (follower_count)")
         except GraphError as exc:
             record("instagram_insights", "FAIL", str(exc))
     except GraphError as exc:

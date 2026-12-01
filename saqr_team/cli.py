@@ -6,6 +6,8 @@ import argparse
 import json
 import sys
 
+import httpx
+
 from .config import config, load_dotenv
 from .db import get_db
 from .log import event, setup
@@ -109,6 +111,63 @@ def cmd_telegram_flush(_args) -> int:
     return 0
 
 
+def _poll_once(http: httpx.Client, db, token: str) -> dict:
+    """One poll cycle: webhook check -> getUpdates -> handle each -> advance offset.
+
+    Separated from the CLI wrapper so the flow is testable with a mock transport.
+    """
+
+    def safe(text: str) -> str:
+        return text.replace(token, "***")
+
+    base = f"https://api.telegram.org/bot{token}"
+    info = http.get(f"{base}/getWebhookInfo").json().get("result") or {}
+    if info.get("url"):
+        # a gateway owns inbound now - never fight it with getUpdates (409)
+        return {"status": "webhook_active", "url": info["url"]}
+    params: dict = {"timeout": 0,
+                    "allowed_updates": json.dumps(["message", "callback_query"])}
+    offset = db.get_setting("telegram_offset")
+    if offset and offset.isdigit():
+        params["offset"] = int(offset)
+    resp = http.get(f"{base}/getUpdates", params=params).json()
+    if not resp.get("ok"):
+        return {"status": "error", "description": safe(str(resp.get("description")))}
+    updates = resp.get("result") or []
+    from .bot.handler import main as telegram_main
+
+    handled = []
+    for update in updates:
+        result = telegram_main(json.dumps(update), send=True)
+        handled.append({"update_id": update.get("update_id"), **result})
+    if updates:
+        # advance only AFTER handling: a crash re-reads, dedup blocks double execution
+        db.set_setting("telegram_offset", str(max(int(u["update_id"]) for u in updates) + 1))
+    return {"status": "ok", "received": len(updates), "handled": handled}
+
+
+def cmd_telegram_poll(_args) -> int:
+    """Inbound path when no webhook is configured (the Cloudflare gateway is optional).
+
+    Fetches pending updates and feeds each one through the same handler the
+    gateway uses - same owner gate, same update_id dedup, same queue. The read
+    offset lives in the shared database, so a crash re-reads and the dedup
+    table prevents any command from running twice.
+    """
+    token = config.telegram_token
+    if not token:
+        print("TELEGRAM_BOT_TOKEN missing", file=sys.stderr)
+        return 2
+    try:
+        with httpx.Client(timeout=40) as http:
+            result = _poll_once(http, get_db(), token)
+    except httpx.HTTPError as exc:
+        result = {"status": "network_error",
+                  "error": f"{type(exc).__name__}: {exc}".replace(token, "***")}
+    print(_json(result))
+    return 0 if result.get("status") in {"ok", "webhook_active"} else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     # Windows consoles default to cp1252 and crash on Arabic output
     for stream in (sys.stdout, sys.stderr):
@@ -142,13 +201,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-send", action="store_true", help="compute replies without calling Telegram")
 
     sub.add_parser("telegram-flush", help="send pending replies (director answers, approval asks)")
+    sub.add_parser("telegram-poll", help="fetch inbound updates when no webhook is set")
 
     args = parser.parse_args(argv)
     handler = {
         "migrate": cmd_migrate, "health": cmd_health, "status": cmd_status,
         "mode": cmd_mode, "task-add": cmd_task_add, "task-run": cmd_task_run,
         "plan-sample": cmd_plan_sample, "telegram-handle": cmd_telegram_handle,
-        "telegram-flush": cmd_telegram_flush,
+        "telegram-flush": cmd_telegram_flush, "telegram-poll": cmd_telegram_poll,
     }[args.command]
     return handler(args)
 

@@ -1,9 +1,7 @@
-# The real content operation: hourly queue drain, daily intelligence run,
-# reply flushing, and media delivery to the Pages output directory.
-#
-# One schedule only - hourly at :07 UTC (09:07 Cairo) - so every message,
-# approval and production task is picked up within the hour, and the daily
-# plan/trend/analytics tasks are enqueued inside the same run (06 UTC daily).
+# The real content operation, one hourly run at :07 UTC (09:07 Cairo):
+#   poll inbound Telegram -> enqueue daily intel (06 UTC) -> drain the queue ->
+#   flush replies -> deliver generated media to the Pages output directory.
+# Everything an owner message or an approval needs happens inside this run.
 name: content-operation
 
 on:
@@ -50,6 +48,8 @@ jobs:
         run: echo "::add-mask::${TELEGRAM_BOT_TOKEN:-dummy}" ; echo "::add-mask::${DB_AUTH_TOKEN:-dummy}"
       - name: migrate
         run: python -m saqr_team.cli migrate
+      - name: poll inbound Telegram updates (no webhook configured)
+        run: python -m saqr_team.cli telegram-poll
       - name: enqueue the daily intelligence run (06:07 UTC = 08:07 Cairo)
         run: |
           if [ "$(date -u +%H)" = "6" ]; then

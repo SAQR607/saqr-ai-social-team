@@ -79,17 +79,21 @@ class Config:
         "GROQ": "llama-3.3-70b-versatile",
         "CLOUDFLARE": "@cf/zai-org/glm-4.7-flash",
     }
+    DEFAULT_BASE_URLS = {
+        "GROQ": "https://api.groq.com/openai/v1",
+    }
 
     def provider_cfg(self, name: str) -> dict[str, str] | None:
         """LLM_<NAME>_BASE_URL / _API_KEY / _MODEL (+ optional _MODEL_<TASK>).
 
         Cloudflare Workers AI is the exception to the pattern: its endpoint is
         derived from the account id, and the credential is an API token.
+        Groq has a fixed public endpoint, so only the key is required.
         """
         name = name.upper()
         if name == "CLOUDFLARE":
             return self._cloudflare_cfg()
-        base = _env(f"LLM_{name}_BASE_URL")
+        base = _env(f"LLM_{name}_BASE_URL") or self.DEFAULT_BASE_URLS.get(name)
         key = _env(f"LLM_{name}_API_KEY")
         if not base or not key:
             return None
