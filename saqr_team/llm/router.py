@@ -382,7 +382,11 @@ class LLMRouter:
         if resp.status_code == 429:
             raise _rate_limit_error(resp, provider.name)
         if resp.status_code >= 400:
-            raise LLMError(f"HTTP {resp.status_code}: {resp.text[:400]}")
+            # shape = role:type:len per message: a 400 about messages.* is
+            # otherwise undebuggable from a 400-char response excerpt
+            shapes = [f"{m.get('role')}:{type(m.get('content')).__name__}:{len(str(m.get('content')))}"
+                      for m in messages]
+            raise LLMError(f"HTTP {resp.status_code} [{'; '.join(shapes)}]: {resp.text[:800]}")
         try:
             data = resp.json()
             content = (data["choices"][0]["message"]["content"] or "").strip()

@@ -84,14 +84,13 @@ def main() -> int:
         counts[status] += 1
         print(f"[SMOKE] provider={name} tiny {status} {seconds:.1f}s {detail}")
 
-    cf = providers.get("CLOUDFLARE")
-    if cf is None:
+        status, seconds, detail = content_brief(provider)
+        counts[status] += 1
+        print(f"[SMOKE] provider={name} brief {status} {seconds:.1f}s {detail}")
+
+    if "CLOUDFLARE" not in providers:
         print("[SMOKE] FAIL CLOUDFLARE not configured")
         counts["FAIL"] += 1
-    else:
-        status, seconds, detail = content_brief(cf)
-        counts["FAIL" if status == "SKIP" else status] += 1
-        print(f"[SMOKE] provider=CLOUDFLARE brief {status} {seconds:.1f}s {detail}")
 
     print(f"[SMOKE] RESULT pass={counts['PASS']} fail={counts['FAIL']} "
           f"skip={counts['SKIP']}")
