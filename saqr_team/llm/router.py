@@ -457,15 +457,19 @@ def _rate_limit_error(resp: httpx.Response, provider: str) -> RateLimitError:
         retry_after = 0.0
 
     if any(marker in text for marker in _DAILY_MARKERS):
-        return ProviderQuotaError(
-            f"{provider}: free daily allocation exhausted (no paid fallback configured): "
-            f"{text[:200]}",
-            retry_after=retry_after or _seconds_to_utc_midnight(),
-            limit_type="daily",
-        )
+        # ...unless the provider explicitly names a minute window: Groq's body
+        # says "tokens per minute (TPM): Limit 8000" and still mentions other
+        # limits later - the window it names for THIS rejection is the truth
+        if not ("per minute" in text or "tpm" in text or "rpm" in text):
+            return ProviderQuotaError(
+                f"{provider}: free daily allocation exhausted (no paid fallback configured): "
+                f"{text[:200]}",
+                retry_after=retry_after or _seconds_to_utc_midnight(),
+                limit_type="daily",
+            )
 
     # provider headers are more precise than the body (Groq publishes both)
-    if ("token" in text or "tpm" in text
+    if ("token" in text or "tpm" in text or "per minute" in text
             or resp.headers.get("x-ratelimit-remaining-tokens") == "0"):
         limit_type = "tokens"
     elif ("request" in text or "rpm" in text

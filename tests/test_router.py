@@ -156,6 +156,23 @@ def test_429_tpm_with_free_tier_wording_is_minute_not_daily():
     assert err.retry_after == 42.0  # official Retry-After is honoured
 
 
+def test_429_real_groq_body_with_extra_daily_mention_is_still_minute():
+    """Real Groq body (production): names TPM for this rejection while the tail
+    mentions other limits - minute window must win over 'per day' wording."""
+    resp = httpx.Response(
+        429,
+        text=('rate limit reached for model `openai/gpt-oss-120b` service tier '
+              '`on_demand` on tokens per minute (TPM): Limit 8000, Used 5706, '
+              'Requested 5706. Reduce your message size. Free plans also have '
+              'queries per day limits.'),
+        headers={"retry-after": "10"},
+    )
+    err = _rate_limit_error(resp, "GROQ")
+    assert not isinstance(err, ProviderQuotaError)
+    assert err.limit_type == "tokens"
+    assert err.retry_after == 10.0
+
+
 def test_429_daily_exhaustion_still_classified_daily():
     resp = httpx.Response(429, json={"errors": [{"message": "Neuron daily limit reached"}]})
     err = _rate_limit_error(resp, "CLOUDFLARE")
