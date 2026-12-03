@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..log import event
 from ..orchestrator.queue import ContentStore
 from ..orchestrator.states import ContentStatus
 from .base import Agent, save_post
@@ -27,12 +28,20 @@ class InstagramAgent(Agent):
             f"قواعد إنستغرام: كابشن ≤ 2200 حرف، أول سطر هو الخطاف (يظهر قبل «عرض المزيد»)، "
             f"الموجّه نحو الحفظ/الإرسال، هاشتاجات ≤ {HASHTAG_CAP} دقيقة ومحدّدة "
             "(لا هاشتاجات عملاقة)، الكلمات المفتاحية في أول سطرين لصالح البحث.\n"
-            f"{'أعد slides بـ 5-7 شرائح، كل شرائح عنوان + سطر واحد.' if carousel else 'أعد نصاً واحداً منسقاً.'}",
+            f"{('أعد slides بـ 5-7 شرائح (عنوان + سطر لكل شريحة)، ولا ترجع format=carousel إلا معها. إن لم تستطع، أعد منشوراً نصياً format=post.') if carousel else 'أعد نصاً واحداً منسقاً.'}",
             PlatformPost,
             temperature=0.6,
         )
         post.platform = "instagram"
         if not carousel:
+            post.slides = []
+        elif post.format == "carousel" and len(post.slides) < 3:
+            # the model insisted on carousel without enough slides (twice in a
+            # row in production): demote to a text post rather than fabricate
+            # slides or burn retries on a broken shape
+            event("post.carousel_demoted", content_hint=post.slides,
+                  slides=len(post.slides))
+            post.format = "post"
             post.slides = []
         post.hashtags = post.hashtags[:HASHTAG_CAP]
         self._assert_adapted(post, brief)

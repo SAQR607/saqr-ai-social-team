@@ -250,6 +250,29 @@ class _CaptureRouter:
         return "نص"
 
 
+def test_underfilled_carousel_is_demoted_to_text_post_not_retried(db):
+    """Production loop: model returned format=carousel with <3 slides twice in
+    a row -> task burned retries. Demote instead, never fabricate slides."""
+    from saqr_team.agents.instagram import InstagramAgent
+    from saqr_team.agents.schemas import PlatformPost
+
+    class _CarouselRouter:
+        def complete_json(self, **kwargs):
+            return PlatformPost(platform="instagram", format="carousel",
+                                text="خطاف\nنص الكابشن", slides=["واحدة"],
+                                visual_spec="v")
+
+        def complete_text(self, **kwargs):  # pragma: no cover - not used here
+            return "نص"
+
+    post = InstagramAgent(router=_CarouselRouter(), db=db).adapt(
+        ContentBrief(topic="t", objective="o", audience="a", hook="h",
+                     body="ب" * 800, visual_spec="v"))  # body > 700 -> carousel expected
+    assert post.format == "post"          # demoted, guard passes
+    assert post.slides == []              # no fabricated slides
+    assert post.text.strip()              # caption still usable
+
+
 def test_ask_sends_example_payload_within_token_budget(db):
     from saqr_team.agents.brand import BRAND
     from saqr_team.agents.editorial import EditorialAgent
