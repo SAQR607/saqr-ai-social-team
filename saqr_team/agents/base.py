@@ -74,39 +74,46 @@ class Agent:
     def system_prompt(self) -> str:
         return self._mandatory() + self.skill_context()
 
-    def budgeted_system(self, user: str) -> str:
+    def budgeted_system(self, user: str, extra: str = "") -> str:
         """Task-specific context (skills) is trimmed first when the request
-        would exceed the token budget; mandatory context is never dropped."""
+        would exceed the token budget; mandatory context is never dropped.
+
+        `extra` is content appended to the system message itself (e.g. the
+        schema block): it must consume budget here, not after the trim.
+        """
         mandatory = self._mandatory()
         skills = self.skill_context()
-        room = PROMPT_TOKEN_BUDGET - estimate_tokens(mandatory) - estimate_tokens(user)
+        room = (PROMPT_TOKEN_BUDGET - estimate_tokens(mandatory)
+                - estimate_tokens(user) - estimate_tokens(extra))
         if room <= 0:
             event("llm.over_budget", agent=self.name,
                   mandatory_tokens=estimate_tokens(mandatory),
                   user_tokens=estimate_tokens(user), budget=PROMPT_TOKEN_BUDGET)
-            return mandatory
+            return mandatory + extra
         if estimate_tokens(skills) > room:
             marker = "\n… (trimmed to token budget)"
             avail = room - estimate_tokens(marker)
             if avail <= 0:
-                return mandatory  # no room left for task context at all
+                return mandatory + extra  # no room left for task context at all
             trimmed = skills[: avail * 2]
             event("llm.skills_trimmed", agent=self.name,
                   from_tokens=estimate_tokens(skills),
                   to_tokens=estimate_tokens(trimmed))
-            return mandatory + trimmed + marker
-        return mandatory + skills
+            return mandatory + trimmed + marker + extra
+        return mandatory + skills + extra
 
     def ask(self, user: str, schema: type[T], *, temperature: float = 0.4,
             task: str | None = None) -> T:
         """Validated structured output. Raises LLMError when every provider fails."""
-        # compact field list only: the full schema cost hundreds of tokens and
-        # Cloudflare echoed it back as the answer; pydantic still validates
-        user = (
-            f"{user}\n\nأعد كائن JSON واحد فقط بالمفاتيح والأنواع التالية "
-            f"(بدون شرح، بدون نص إضافي):\n{compact_schema(schema)}"
+        # The schema travels with the INSTRUCTIONS (system), never in the task
+        # data (user): Cloudflare glm-4.7-flash echoed a schema it found in the
+        # user message straight back as its answer (3/3 attempts in production).
+        block = (
+            "\n\nأعد كائن JSON واحد فقط بالمفاتيح والأنواع التالية بقيم حقيقية "
+            "من محتوى المهمة — وليس المخطط أو الهيكل نفسه، بدون شرح وبدون نص إضافي:\n"
+            f"{compact_schema(schema)}"
         )
-        system = self.budgeted_system(user)
+        system = self.budgeted_system(user, block)
         try:
             result = self.router.complete_json(
                 system=system, user=user, schema=schema,
@@ -114,7 +121,7 @@ class Agent:
             )
         except RequestTooLargeError:
             # provider rejected the size: mandatory context only, one reduced retry
-            system = self._mandatory()
+            system = self._mandatory() + block
             event("llm.retry_compacted", agent=self.name,
                   estimated_tokens=estimate_tokens(system) + estimate_tokens(user))
             result = self.router.complete_json(

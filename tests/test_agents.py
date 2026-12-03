@@ -259,8 +259,11 @@ def test_ask_sends_compact_schema_within_token_budget(db):
     EditorialAgent(router=router, db=db).ask("اكتب موجز المحتوى", ContentBrief)
     call = router.calls[0]
     assert BRAND in call["system"]                      # mandatory context kept
-    assert "description" not in call["user"]            # compact schema: no prose schemas
-    assert "topic" in call["user"] and "visual_spec" in call["user"]  # fields kept
+    # schema travels with the instructions (system), never in the task data -
+    # Cloudflare echoed a schema it found in the user message as its answer
+    assert "topic" in call["system"] and "visual_spec" in call["system"]
+    assert "topic" not in call["user"]
+    assert call["user"].startswith("اكتب موجز المحتوى")  # user = task data only
     used = estimate_tokens(call["system"]) + estimate_tokens(call["user"])
     assert used <= PROMPT_TOKEN_BUDGET                  # budget actually enforced
 

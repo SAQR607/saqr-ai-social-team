@@ -237,7 +237,7 @@ def test_cloudflare_daily_quota_cools_until_the_free_reset():
         raise AssertionError("ProviderQuotaError expected")
 
 
-def test_usage_is_recorded_on_success_and_on_rate_limit(db):
+def test_usage_is_recorded_on_success_and_on_rate_limit(db, monkeypatch):
     from saqr_team.memory import usage_report
 
     def ok_handler(request: httpx.Request) -> httpx.Response:
@@ -260,6 +260,8 @@ def test_usage_is_recorded_on_success_and_on_rate_limit(db):
     def limited(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, text="rate limited")
 
+    # short-window 429s are now waited out in-place - skip the real sleeps here
+    monkeypatch.setattr("saqr_team.llm.router.time.sleep", lambda s: None)
     router._client = httpx.Client(transport=httpx.MockTransport(limited))
     try:
         router.complete_text(system="s", user="u")

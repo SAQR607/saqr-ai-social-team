@@ -181,6 +181,26 @@ def test_429_daily_exhaustion_still_classified_daily():
     assert err.retry_after > 3600  # waits for the UTC-midnight reset, not 20s
 
 
+def test_short_window_429_waits_out_the_actual_cooldown_and_retries_same_provider(monkeypatch):
+    """Groq TPM 429s carry retry-after of seconds - waiting it out beats
+    burning 3x120s on a Cloudflare fallback (production run 47143778850)."""
+    calls = {"n": 0}
+    sleeps: list[float] = []
+    monkeypatch.setattr("saqr_team.llm.router.time.sleep", lambda s: sleeps.append(s))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, text="tokens per minute (TPM) limit reached",
+                                  headers={"retry-after": "5"})
+        return httpx.Response(200, json=OK_BODY)
+
+    router = _router(handler)
+    assert router.complete_json(system="s", user="u", schema=Sample).score == 7
+    assert calls["n"] == 2                      # same provider served after the wait
+    assert sleeps and 4.0 <= sleeps[0] <= 6.0   # honoured the official retry-after
+
+
 def test_schema_echo_is_rejected_then_one_repair_succeeds():
     calls = {"n": 0}
     bodies: list[dict] = []

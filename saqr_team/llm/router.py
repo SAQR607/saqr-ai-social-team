@@ -77,6 +77,11 @@ class Provider(BaseModel):
         return self.cooldown_until > (now if now is not None else time.time())
 
 
+# a rate limit that expires within this many seconds is waited out in-place:
+# capacity returns faster than a fallback round-trip costs (CF timeouts are 120s)
+_SHORT_WAIT = 60.0
+
+
 def providers_from_env() -> list[Provider]:
     out: list[Provider] = []
     for name in config.llm_providers:
@@ -102,7 +107,8 @@ class ProviderState:
     cooldown held only in one Python process is invisible to the others.
     """
 
-    LEASE_TTL = 150.0  # >= httpx timeout (120s): an in-flight request holds the lease
+    LEASE_TTL = 190.0  # >= cooldown wait (60s) + httpx timeout (120s): an
+    # in-flight request (including its short-window wait) holds the lease
 
     @staticmethod
     def _db():
@@ -266,11 +272,14 @@ class LLMRouter:
                 except RequestTooLargeError:
                     raise  # never resend an oversized body unchanged
                 except RateLimitError as exc:
-                    # bounded: no retry against a limit - cool down and move on
+                    # bounded: no hammering - but a short window (TPM/RPM)
+                    # returns in seconds: wait it out and retry THIS provider
+                    # before falling back (Groq 429s observed at 4-23s)
                     if not isinstance(exc, ProviderQuotaError):
                         quota_all = False
                     last_limit = exc
-                    provider.cooldown_until = time.time() + _cooldown_seconds(exc)
+                    cooldown = _cooldown_seconds(exc)
+                    provider.cooldown_until = time.time() + cooldown
                     if self.state is not None:
                         self.state.set_cooldown(provider.name, provider.cooldown_until,
                                                 exc.limit_type)
@@ -279,6 +288,9 @@ class LLMRouter:
                           limit_type=exc.limit_type,
                           cooldown_s=int(provider.cooldown_until - time.time()))
                     self._record_usage(provider, rate_limited=True)
+                    if cooldown <= _SHORT_WAIT and attempt < self.retry_limit:
+                        time.sleep(cooldown + 0.5)
+                        continue
                     break
                 except (httpx.HTTPError, LLMError) as exc:
                     rate_limited_only = False
@@ -311,7 +323,8 @@ class LLMRouter:
                                 messages.append({"role": "assistant", "content": content[:4000]})
                                 messages.append({"role": "user", "content":
                                     f"هذه المخرجات غير صالحة: {str(exc)[:300]}. "
-                                    "أعد كائن JSON واحد فقط بالحقول المطلوبة بدون أي نص آخر."})
+                                    "أعد كائن JSON واحد بقيم حقيقية ملء من المهمة "
+                                    "(وليس المخطط أو الهيكل نفسه) بدون أي نص آخر."})
                             continue
                     event("llm.ok", provider=provider.name, task=task, attempt=attempt)
                     return content
