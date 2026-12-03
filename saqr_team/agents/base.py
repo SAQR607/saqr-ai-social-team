@@ -13,7 +13,7 @@ if TYPE_CHECKING:  # circular import at runtime - only needed for annotations
 from pydantic import BaseModel
 
 from ..db import Database, get_db
-from ..llm.budget import PROMPT_TOKEN_BUDGET, compact_schema, estimate_tokens
+from ..llm.budget import PROMPT_TOKEN_BUDGET, estimate_tokens, example_payload
 from ..llm.router import LLMRouter, RequestTooLargeError, build_router
 from ..log import event
 from .brand import BRAND, VOICE_RULES
@@ -74,33 +74,28 @@ class Agent:
     def system_prompt(self) -> str:
         return self._mandatory() + self.skill_context()
 
-    def budgeted_system(self, user: str, extra: str = "") -> str:
+    def budgeted_system(self, user: str) -> str:
         """Task-specific context (skills) is trimmed first when the request
-        would exceed the token budget; mandatory context is never dropped.
-
-        `extra` is content appended to the system message itself (e.g. the
-        schema block): it must consume budget here, not after the trim.
-        """
+        would exceed the token budget; mandatory context is never dropped."""
         mandatory = self._mandatory()
         skills = self.skill_context()
-        room = (PROMPT_TOKEN_BUDGET - estimate_tokens(mandatory)
-                - estimate_tokens(user) - estimate_tokens(extra))
+        room = PROMPT_TOKEN_BUDGET - estimate_tokens(mandatory) - estimate_tokens(user)
         if room <= 0:
             event("llm.over_budget", agent=self.name,
                   mandatory_tokens=estimate_tokens(mandatory),
                   user_tokens=estimate_tokens(user), budget=PROMPT_TOKEN_BUDGET)
-            return mandatory + extra
+            return mandatory
         if estimate_tokens(skills) > room:
             marker = "\n… (trimmed to token budget)"
             avail = room - estimate_tokens(marker)
             if avail <= 0:
-                return mandatory + extra  # no room left for task context at all
+                return mandatory  # no room left for task context at all
             trimmed = skills[: avail * 2]
             event("llm.skills_trimmed", agent=self.name,
                   from_tokens=estimate_tokens(skills),
                   to_tokens=estimate_tokens(trimmed))
-            return mandatory + trimmed + marker + extra
-        return mandatory + skills + extra
+            return mandatory + trimmed + marker
+        return mandatory + skills
 
     def ask(self, user: str, schema: type[T], *, temperature: float = 0.4,
             task: str | None = None) -> T:
@@ -110,15 +105,18 @@ class Agent:
         if not isinstance(user, str):
             raise TypeError(f"{self.name}: prompt must be str, got {type(user).__name__} "
                             "- check for a trailing comma in the prompt tuple/parens")
-        # The schema travels with the INSTRUCTIONS (system), never in the task
-        # data (user): Cloudflare glm-4.7-flash echoed a schema it found in the
-        # user message straight back as its answer (3/3 attempts in production).
-        block = (
-            "\n\nأعد كائن JSON واحد فقط بالمفاتيح والأنواع التالية بقيم حقيقية "
-            "من محتوى المهمة — وليس المخطط أو الهيكل نفسه، بدون شرح وبدون نص إضافي:\n"
-            f"{compact_schema(schema)}"
+        # The prompt carries an EXAMPLE object of the schema (filled with
+        # placeholders), never a bare schema dump: Cloudflare glm-4.7-flash
+        # echoes a "type":"object","properties":… dump straight back as its
+        # answer (3/3 attempts, production + smoke) but answered the example
+        # format in llm-smoke 47159563877. Example goes in the task data (user).
+        example = example_payload(schema)
+        user = (
+            f"{user}\n\nأعد كائن JSON واحد فقط بقيم حقيقية ملء من المهمة "
+            "(وليس المخطط أو الهيكل نفسه)، بدون شرح وبدون نص إضافي، "
+            f"بالحقول والتراكيب نفسها تماماً:\n{example}"
         )
-        system = self.budgeted_system(user, block)
+        system = self.budgeted_system(user)
         try:
             result = self.router.complete_json(
                 system=system, user=user, schema=schema,
@@ -126,7 +124,7 @@ class Agent:
             )
         except RequestTooLargeError:
             # provider rejected the size: mandatory context only, one reduced retry
-            system = self._mandatory() + block
+            system = self._mandatory()
             event("llm.retry_compacted", agent=self.name,
                   estimated_tokens=estimate_tokens(system) + estimate_tokens(user))
             result = self.router.complete_json(

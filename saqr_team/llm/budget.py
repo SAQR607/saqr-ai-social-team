@@ -42,6 +42,37 @@ def compact_schema(schema: type[Any]) -> str:
     )
 
 
+def example_payload(schema: type[Any]) -> str:
+    """A filled example object of the schema - the format providers answer.
+
+    Cloudflare echoes a bare JSON-schema dump ("type":"object","properties":…)
+    back as its answer (3/3 attempts, production + smoke), but answered the
+    same model an example object with placeholder values ("score": 0) in
+    llm-smoke run 47159563877. So the prompt carries the example, not the schema.
+    """
+    js = schema.model_json_schema()
+    return json.dumps(_example(js, js), ensure_ascii=False, separators=(",", ":"))
+
+
+def _example(node: dict[str, Any], root: dict[str, Any]) -> Any:
+    if "$ref" in node:  # nested model -> resolve from $defs
+        name = node["$ref"].rsplit("/", 1)[-1]
+        return _example(root.get("$defs", {}).get(name, {}), root)
+    if "anyOf" in node:  # Optional[X] / Union - describe the non-null branch
+        options = [o for o in node["anyOf"] if o.get("type") != "null"] or node["anyOf"]
+        return _example(options[0], root)
+    kind = node.get("type")
+    if kind == "object":
+        return {k: _example(v, root) for k, v in (node.get("properties") or {}).items()}
+    if kind == "array":
+        return [_example(node["items"], root)] if node.get("items") else []
+    if kind in {"integer", "number"}:
+        return 0
+    if kind == "boolean":
+        return False
+    return "..."
+
+
 def _strip(node: Any) -> Any:
     if isinstance(node, dict):
         return {

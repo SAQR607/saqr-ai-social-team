@@ -9,6 +9,7 @@ from saqr_team.llm.budget import (
     PROMPT_TOKEN_BUDGET,
     compact_schema,
     estimate_tokens,
+    example_payload,
     request_tokens,
 )
 
@@ -37,3 +38,21 @@ def test_compact_schema_drops_descriptions_but_keeps_nested_fields():
     assert len(brief) < len(
         __import__("json").dumps(ContentBrief.model_json_schema(), ensure_ascii=False, indent=1)
     )
+
+
+def test_example_payload_is_an_answerable_object_not_a_schema_dump():
+    """Cloudflare echoes anything shaped like "type":"object","properties":… -
+    the prompt must carry an example instance instead (llm-smoke evidence)."""
+    import json
+
+    example = example_payload(ContentBrief)
+    obj = json.loads(example)
+    assert set(obj) == {"topic", "objective", "audience", "hook", "body",
+                        "visual_spec", "cta", "references"}
+    # placeholders shaped like the field types (strings, list of strings)
+    assert isinstance(obj["topic"], str) and isinstance(obj["references"], list)
+    assert "properties" not in example and "$defs" not in example  # not a schema
+
+    nested = json.loads(example_payload(PlanList))
+    assert isinstance(nested["items"], list) and nested["items"]  # one example item
+    assert "topic" in nested["items"][0] and "priority" in nested["items"][0]
