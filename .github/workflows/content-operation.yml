@@ -26,9 +26,10 @@ concurrency:
 jobs:
   operate:
     runs-on: ubuntu-24.04
-    # 25 (was 15): a full intel run (trend_scan + 2 daily plans + briefs) hit
-    # the 15-minute cap and was cancelled mid-task in run 47130418052
-    timeout-minutes: 25
+    # 45 (was 25): manual intel dispatches stacked several intel sets in the
+    # queue - each task takes 200-700s under Groq 429 waits + CF 120s timeouts,
+    # so 25 minutes cancelled a run with 0 task errors mid-drain (47168751651)
+    timeout-minutes: 45
     env:
       TZ_NAME: Africa/Cairo
       SAQR_ENV: production
