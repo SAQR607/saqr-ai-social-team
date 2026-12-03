@@ -14,6 +14,7 @@ the Cloudflare free allocation resets (00:00 UTC). There is NO paid fallback pat
 from __future__ import annotations
 
 import json
+import random
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -24,6 +25,7 @@ from pydantic import BaseModel, ValidationError
 
 from ..config import config
 from ..log import event, register_secret
+from .budget import PROMPT_TOKEN_BUDGET, estimate_tokens
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -51,6 +53,13 @@ class RateLimitError(LLMError):
 class ProviderQuotaError(RateLimitError):
     """Free daily allocation exhausted (Cloudflare Neurons). No paid upgrade exists
     in this codebase: the cooldown simply lasts until the free reset."""
+
+
+class RequestTooLargeError(LLMError):
+    """HTTP 413: the request itself exceeds the model token limit.
+
+    Never retried unchanged - the caller must compact the prompt and resend.
+    """
 
 
 class Provider(BaseModel):
@@ -85,6 +94,66 @@ def providers_from_env() -> list[Provider]:
     return out
 
 
+class ProviderState:
+    """Durable provider state shared across GitHub Actions runs.
+
+    Cooldowns and the in-flight lease live in the shared database (settings
+    table) because several workflow runs can execute at the same time - a
+    cooldown held only in one Python process is invisible to the others.
+    """
+
+    LEASE_TTL = 150.0  # >= httpx timeout (120s): an in-flight request holds the lease
+
+    @staticmethod
+    def _db():
+        from ..db import get_db
+        return get_db()
+
+    def cooldown(self, provider: str) -> float:
+        try:
+            raw = self._db().get_setting(f"llm_cd_{provider}")
+            return float(raw.split("|", 1)[0]) if raw else 0.0
+        except Exception:  # state must never break a request
+            return 0.0
+
+    def set_cooldown(self, provider: str, until: float, limit_type: str) -> None:
+        try:
+            self._db().set_setting(f"llm_cd_{provider}", f"{until:.0f}|{limit_type}")
+        except Exception as exc:
+            event("llm.state_skipped", provider=provider, error=str(exc)[:150])
+
+    def acquire(self, provider: str, *, ttl: float = LEASE_TTL, wait: float = 6.0) -> bool:
+        """Bounded lease so concurrent runs never fire at the same window."""
+        db = self._db()
+        key = f"llm_lease_{provider}"
+        deadline = time.time() + wait
+        while True:
+            now = time.time()
+            changed = db.execute(
+                "UPDATE settings SET value=? WHERE key=? "
+                "AND (value IS NULL OR CAST(value AS REAL) <= ?)",
+                (f"{now + ttl:.0f}", key, now),
+            )
+            if not changed:
+                changed = db.execute(
+                    "INSERT INTO settings(key, value) SELECT ?, ? "
+                    "WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key=?)",
+                    (key, f"{now + ttl:.0f}", key),
+                )
+            if changed:
+                return True
+            if time.time() >= deadline:
+                return False
+            time.sleep(1.0)
+
+    def release(self, provider: str) -> None:
+        try:
+            self._db().execute(
+                "UPDATE settings SET value='0' WHERE key=?", (f"llm_lease_{provider}",))
+        except Exception:
+            pass
+
+
 def _extract_json(text: str) -> dict[str, Any]:
     cleaned = _FENCE.sub("", text.strip()).strip()
     try:
@@ -107,6 +176,7 @@ class LLMRouter:
         client: httpx.Client | None = None,
         retry_limit: int | None = None,
         usage_recorder: Callable[..., None] | None = None,
+        state: ProviderState | None = None,
     ) -> None:
         self.providers = list(providers if providers is not None else providers_from_env())
         # 120s: Cloudflare Workers AI needs >60s for the big editorial prompts
@@ -115,9 +185,15 @@ class LLMRouter:
         self.retry_limit = retry_limit if retry_limit is not None else config.llm_retry_limit
         # None = don't touch the DB (unit tests); build_router() wires the real one
         self.usage_recorder = usage_recorder
+        self.state = state
+        if state is not None:  # a cooldown set by an earlier run still applies here
+            for provider in self.providers:
+                provider.cooldown_until = max(
+                    provider.cooldown_until, state.cooldown(provider.name))
         self.last_provider: str | None = None
         self.last_model: str | None = None
         self.last_usage: dict[str, int] = {}
+        self.last_estimate: int = 0
 
     # -- public API ---------------------------------------------------------
     def complete_json(
@@ -129,13 +205,19 @@ class LLMRouter:
         task: str = "STRUCTURED",
         temperature: float = 0.4,
     ) -> T:
+        def validate(text: str) -> T:
+            obj = _extract_json(text)
+            if _looks_like_schema(obj):
+                raise LLMError("model returned the JSON schema instead of content")
+            return schema.model_validate(obj)
+
         payload = self._complete(
             system=system,
             user=user,
             task=task,
             temperature=temperature,
             want_json=True,
-            validate=lambda text: schema.model_validate(_extract_json(text)),
+            validate=validate,
         )
         return payload
 
@@ -155,6 +237,9 @@ class LLMRouter:
                 "no LLM provider configured - set LLM_PROVIDERS and LLM_<NAME>_API_KEY "
                 "(GitHub Secrets in production)"
             )
+        self.last_estimate = estimate_tokens(system) + estimate_tokens(user)
+        event("llm.request", task=task, estimated_tokens=self.last_estimate,
+              budget=PROMPT_TOKEN_BUDGET)
         failures: list[str] = []
         rate_limited_only = True
         quota_all = True  # every limit was a free-daily-allocation exhaustion
@@ -170,15 +255,25 @@ class LLMRouter:
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ]
+            repaired = False  # one controlled repair nudge per provider, not a loop
             for attempt in range(1, self.retry_limit + 1):
+                if self.state is not None and not self.state.acquire(provider.name):
+                    raise RateLimitError(
+                        f"{provider.name}: another run holds the provider lease",
+                        retry_after=5.0, limit_type="busy")
                 try:
                     content = self._request(provider, messages, task, temperature, want_json)
+                except RequestTooLargeError:
+                    raise  # never resend an oversized body unchanged
                 except RateLimitError as exc:
                     # bounded: no retry against a limit - cool down and move on
                     if not isinstance(exc, ProviderQuotaError):
                         quota_all = False
                     last_limit = exc
                     provider.cooldown_until = time.time() + _cooldown_seconds(exc)
+                    if self.state is not None:
+                        self.state.set_cooldown(provider.name, provider.cooldown_until,
+                                                exc.limit_type)
                     failures.append(f"{provider.name}#{attempt}: {exc}")
                     event("llm.rate_limited", provider=provider.name, task=task,
                           limit_type=exc.limit_type,
@@ -193,10 +288,15 @@ class LLMRouter:
                           error=str(exc)[:300])
                     if _is_permanent(exc):
                         break  # bad key/quota -> do not burn the retry budget
+                    if attempt < self.retry_limit:
+                        time.sleep(_backoff_seconds(attempt))  # exponential backoff + jitter
                     continue
+                finally:
+                    if self.state is not None:
+                        self.state.release(provider.name)
                 if content:
                     # a model that answers prose instead of JSON is a bad response:
-                    # retry the same provider, then fall through to the next one
+                    # one repair nudge, then fall through to the next provider
                     if validate is not None:
                         try:
                             return validate(content)
@@ -206,6 +306,12 @@ class LLMRouter:
                             failures.append(f"{provider.name}#{attempt}: invalid output: {exc}")
                             event("llm.invalid_output", provider=provider.name, task=task,
                                   attempt=attempt, error=str(exc)[:200])
+                            if not repaired:
+                                repaired = True
+                                messages.append({"role": "assistant", "content": content[:4000]})
+                                messages.append({"role": "user", "content":
+                                    f"هذه المخرجات غير صالحة: {str(exc)[:300]}. "
+                                    "أعد كائن JSON واحد فقط بالحقول المطلوبة بدون أي نص آخر."})
                             continue
                     event("llm.ok", provider=provider.name, task=task, attempt=attempt)
                     return content
@@ -254,6 +360,12 @@ class LLMRouter:
                 headers={"Authorization": f"Bearer {provider.api_key}"},
                 json=body,
             )
+        if resp.status_code == 413:
+            # request bigger than the model limit (Groq TPM) - the caller must
+            # compact the prompt; a cooldown would not make the same body fit
+            raise RequestTooLargeError(
+                f"{provider.name}: HTTP 413 request exceeds the model token limit: "
+                f"{resp.text[:300]}")
         if resp.status_code == 429:
             raise _rate_limit_error(resp, provider.name)
         if resp.status_code >= 400:
@@ -269,6 +381,10 @@ class LLMRouter:
             "prompt_tokens": int(usage.get("prompt_tokens") or 0),
             "completion_tokens": int(usage.get("completion_tokens") or 0),
         }
+        event("llm.usage", provider=provider.name, model=self.last_model,
+              prompt_tokens=self.last_usage["prompt_tokens"],
+              completion_tokens=self.last_usage["completion_tokens"],
+              estimated_prompt_tokens=self.last_estimate)
         self._record_usage(provider, prompt_tokens=self.last_usage["prompt_tokens"],
                            completion_tokens=self.last_usage["completion_tokens"])
         return content
@@ -292,6 +408,30 @@ def _is_permanent(exc: BaseException) -> bool:
     return any(code in text for code in ("401", "403", "quota", "QUOTA", "insufficient_quota"))
 
 
+def _backoff_seconds(attempt: int) -> float:
+    """Exponential backoff with jitter for transient failures (timeouts/5xx)."""
+    return min(8.0, 0.5 * (2 ** (attempt - 1))) + random.uniform(0.0, 0.5)
+
+
+_SCHEMA_KEYS = frozenset({
+    "type", "properties", "required", "description", "title", "items", "enum",
+    "format", "$schema", "$defs", "definitions", "anyOf", "allOf", "oneOf",
+    "default", "examples",
+})
+
+
+def _looks_like_schema(obj: dict[str, Any]) -> bool:
+    """Cloudflare answered with the injected JSON schema itself - never accept it.
+
+    A real content object always carries data fields, so a dict made only of
+    schema keywords (or one containing `properties`/`$schema`) is the echo.
+    """
+    keys = set(obj)
+    return bool(keys & {"properties", "$schema", "$defs"}) or (
+        bool(keys) and "type" in keys and keys <= _SCHEMA_KEYS
+    )
+
+
 def _seconds_to_utc_midnight() -> float:
     """Cloudflare's free allocation resets at 00:00 UTC - wait exactly that long."""
     now = datetime.now(timezone.utc)
@@ -299,8 +439,16 @@ def _seconds_to_utc_midnight() -> float:
     return max(60.0, (tomorrow - now).total_seconds())
 
 
+_DAILY_MARKERS = ("neuron", "daily limit", "free daily", "billing", "per day", "resets at")
+
+
 def _rate_limit_error(resp: httpx.Response, provider: str) -> RateLimitError:
-    """Classify a 429: free-daily-allocation (Cloudflare) vs provider rate limit (Groq)."""
+    """Classify a 429: minute-window (TPM/RPM) vs free-daily exhaustion.
+
+    "free tier" is deliberately NOT a daily marker: Groq's free-tier TPM
+    rejections mention the free tier but reset every minute - labelling them
+    `daily` used to send the task to sleep for a day when it only needed seconds.
+    """
     text = resp.text.lower()
     retry_after = 0.0
     try:
@@ -308,7 +456,7 @@ def _rate_limit_error(resp: httpx.Response, provider: str) -> RateLimitError:
     except ValueError:
         retry_after = 0.0
 
-    if any(marker in text for marker in ("neuron", "daily limit", "free tier", "billing")):
+    if any(marker in text for marker in _DAILY_MARKERS):
         return ProviderQuotaError(
             f"{provider}: free daily allocation exhausted (no paid fallback configured): "
             f"{text[:200]}",
@@ -317,9 +465,11 @@ def _rate_limit_error(resp: httpx.Response, provider: str) -> RateLimitError:
         )
 
     # provider headers are more precise than the body (Groq publishes both)
-    if (resp.headers.get("x-ratelimit-remaining-tokens") == "0") or "token" in text:
+    if ("token" in text or "tpm" in text
+            or resp.headers.get("x-ratelimit-remaining-tokens") == "0"):
         limit_type = "tokens"
-    elif (resp.headers.get("x-ratelimit-remaining-requests") == "0") or "request" in text:
+    elif ("request" in text or "rpm" in text
+          or resp.headers.get("x-ratelimit-remaining-requests") == "0"):
         limit_type = "requests"
     else:
         limit_type = "unknown"
@@ -339,7 +489,7 @@ def _cooldown_seconds(exc: RateLimitError) -> float:
 
 def build_router() -> LLMRouter:
     """Factory used by agents and by the CLI."""
-    return LLMRouter(usage_recorder=_usage_to_db)
+    return LLMRouter(usage_recorder=_usage_to_db, state=ProviderState())
 
 
 def _usage_to_db(provider: str, model: str, **fields: Any) -> None:

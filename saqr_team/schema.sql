@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   id             TEXT PRIMARY KEY,
   type           TEXT NOT NULL,                 -- trend_scan | daily_plan | produce | publish | analytics | render_video
   payload_json   TEXT NOT NULL DEFAULT '{}',
-  status         TEXT NOT NULL DEFAULT 'queued', -- queued | running | done | failed | cancelled
+  status         TEXT NOT NULL DEFAULT 'queued', -- queued | running | done | failed | cancelled | deferred
   checkpoint_json TEXT NOT NULL DEFAULT '{}',
   attempts       INTEGER NOT NULL DEFAULT 0,
   max_attempts   INTEGER NOT NULL DEFAULT 3,

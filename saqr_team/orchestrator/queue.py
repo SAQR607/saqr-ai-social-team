@@ -133,6 +133,25 @@ class TaskQueue:
             "UPDATE tasks SET status='done', error=NULL, updated_at=? WHERE id=?", (_now(), task_id)
         )
 
+    def defer(self, task_id: str, error: str) -> TaskStatus:
+        """Rate-limited: park as 'deferred' WITHOUT burning an attempt.
+
+        Capacity problems are environmental - the task must survive until the
+        provider window resets instead of parking after max_attempts. The next
+        batch requeues it via requeue_deferred().
+        """
+        self.db.execute(
+            "UPDATE tasks SET status='deferred', attempts=MAX(attempts-1,0), error=?, "
+            "updated_at=? WHERE id=? AND status='running'",
+            (error[:2000], _now(), task_id))
+        return TaskStatus.DEFERRED
+
+    def requeue_deferred(self) -> int:
+        """Return tasks deferred by an earlier run to the queue (capacity may be back)."""
+        return self.db.execute(
+            "UPDATE tasks SET status='queued', updated_at=? WHERE status='deferred'",
+            (_now(),))
+
     def fail(self, task_id: str, error: str) -> TaskStatus:
         """Retry until max_attempts, then park as failed with the checkpoint intact."""
         row = self.db.one("SELECT attempts, max_attempts FROM tasks WHERE id=?", (task_id,))

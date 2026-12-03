@@ -1,0 +1,42 @@
+# Real (tiny, sequential) LLM provider check - run manually after LLM changes.
+# Proves Groq + Cloudflare answer structured requests and that Cloudflare can
+# produce a valid ContentBrief (the old fallback: timeout / schema echo).
+name: llm-smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: llm-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TZ_NAME: Africa/Cairo
+      SAQR_ENV: production
+      DB_URL: ${{ secrets.DB_URL || 'file:saqr.db' }}
+      DB_AUTH_TOKEN: ${{ secrets.DB_AUTH_TOKEN }}
+      LLM_PROVIDERS: ${{ vars.LLM_PROVIDERS || 'groq,cloudflare' }}
+      LLM_GROQ_API_KEY: ${{ secrets.LLM_GROQ_API_KEY }}
+      LLM_GROQ_MODEL: ${{ vars.LLM_GROQ_MODEL }}
+      LLM_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.LLM_CLOUDFLARE_ACCOUNT_ID }}
+      LLM_CLOUDFLARE_API_TOKEN: ${{ secrets.LLM_CLOUDFLARE_API_TOKEN }}
+      MEDIA_BASE_URL: ${{ vars.MEDIA_BASE_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: install
+        run: pip install -r requirements.txt
+      - name: migrate
+        run: python -m saqr_team.cli migrate
+      - name: provider smoke (sequential, no publishing)
+        run: python scripts/llm_smoke.py

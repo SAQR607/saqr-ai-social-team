@@ -29,6 +29,7 @@ class TaskStatus(StrEnum):
     DONE = "done"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    DEFERRED = "deferred"  # waiting for provider capacity - not a task defect
 
 
 class Approval(StrEnum):

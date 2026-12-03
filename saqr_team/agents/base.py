@@ -13,7 +13,8 @@ if TYPE_CHECKING:  # circular import at runtime - only needed for annotations
 from pydantic import BaseModel
 
 from ..db import Database, get_db
-from ..llm.router import LLMRouter, build_router
+from ..llm.budget import PROMPT_TOKEN_BUDGET, compact_schema, estimate_tokens
+from ..llm.router import LLMRouter, RequestTooLargeError, build_router
 from ..log import event
 from .brand import BRAND, VOICE_RULES
 
@@ -59,36 +60,80 @@ class Agent:
             self._skills_text = "".join(load_skill(name) for name in self.skills)
         return self._skills_text
 
-    def system_prompt(self) -> str:
+    def _mandatory(self) -> str:
+        """Context A - identity, tone, security rules. Never trimmed."""
         return (
             f"أنت {self.name} داخل فريق Saqr AI الخاص بعلامة Saqr7.\n"
             f"دورك: {self.role}.\n"
-            "تعمل ضمن منظمة تسويق حقيقية: أداتك المخرجات منظمة، وقراراتك مبرَّرة بالبيانات، "
+            "تعمل ضمن منظمة تسويق حقيقية: أداتك المخرجات منظومة، وقراراتك مبرَّرة بالبيانات، "
             "وليس لديك صلاحية تجاوز حدود العلامة أو المالك.\n"
             "لا تخترع حقائق أو أرقاماً أو روابط. إن لم تتوفر معلومة، قل إنها غير متاحة.\n"
-            f"{BRAND}\n{VOICE_RULES}{self.skill_context()}"
+            f"{BRAND}\n{VOICE_RULES}"
         )
+
+    def system_prompt(self) -> str:
+        return self._mandatory() + self.skill_context()
+
+    def budgeted_system(self, user: str) -> str:
+        """Task-specific context (skills) is trimmed first when the request
+        would exceed the token budget; mandatory context is never dropped."""
+        mandatory = self._mandatory()
+        skills = self.skill_context()
+        room = PROMPT_TOKEN_BUDGET - estimate_tokens(mandatory) - estimate_tokens(user)
+        if room <= 0:
+            event("llm.over_budget", agent=self.name,
+                  mandatory_tokens=estimate_tokens(mandatory),
+                  user_tokens=estimate_tokens(user), budget=PROMPT_TOKEN_BUDGET)
+            return mandatory
+        if estimate_tokens(skills) > room:
+            marker = "\n… (trimmed to token budget)"
+            avail = room - estimate_tokens(marker)
+            if avail <= 0:
+                return mandatory  # no room left for task context at all
+            trimmed = skills[: avail * 2]
+            event("llm.skills_trimmed", agent=self.name,
+                  from_tokens=estimate_tokens(skills),
+                  to_tokens=estimate_tokens(trimmed))
+            return mandatory + trimmed + marker
+        return mandatory + skills
 
     def ask(self, user: str, schema: type[T], *, temperature: float = 0.4,
             task: str | None = None) -> T:
         """Validated structured output. Raises LLMError when every provider fails."""
-        # the full JSON schema, not just key names: models were inventing nested
-        # fields (target_pct/description) because they never saw item requirements
+        # compact field list only: the full schema cost hundreds of tokens and
+        # Cloudflare echoed it back as the answer; pydantic still validates
         user = (
-            f"{user}\n\nأعد كائن JSON واحد فقط مطابقاً لهذا المخطط حرفياً:\n"
-            f"{json.dumps(schema.model_json_schema(), ensure_ascii=False, indent=1)}"
+            f"{user}\n\nأعد كائن JSON واحد فقط بالمفاتيح والأنواع التالية "
+            f"(بدون شرح، بدون نص إضافي):\n{compact_schema(schema)}"
         )
-        result = self.router.complete_json(
-            system=self.system_prompt(), user=user, schema=schema,
-            task=task or self.task, temperature=temperature,
-        )
+        system = self.budgeted_system(user)
+        try:
+            result = self.router.complete_json(
+                system=system, user=user, schema=schema,
+                task=task or self.task, temperature=temperature,
+            )
+        except RequestTooLargeError:
+            # provider rejected the size: mandatory context only, one reduced retry
+            system = self._mandatory()
+            event("llm.retry_compacted", agent=self.name,
+                  estimated_tokens=estimate_tokens(system) + estimate_tokens(user))
+            result = self.router.complete_json(
+                system=system, user=user, schema=schema,
+                task=task or self.task, temperature=temperature,
+            )
         event("agent.output", agent=self.name, kind=schema.__name__)
         return result
 
     def write(self, user: str, *, temperature: float = 0.7, task: str = "WRITE_AR") -> str:
-        return self.router.complete_text(
-            system=self.system_prompt(), user=user, task=task, temperature=temperature
-        )
+        system = self.budgeted_system(user)
+        try:
+            return self.router.complete_text(
+                system=system, user=user, task=task, temperature=temperature
+            )
+        except RequestTooLargeError:
+            return self.router.complete_text(
+                system=self._mandatory(), user=user, task=task, temperature=temperature
+            )
 
 
 def save_post(db: "Database", content_id: str, post: "PlatformPost", *, status, edited_by: str,

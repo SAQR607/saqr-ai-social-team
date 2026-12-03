@@ -14,6 +14,7 @@ from typing import Any, Callable
 from .. import memory
 from ..config import config
 from ..db import Database, get_db
+from ..llm.router import RateLimitError
 from ..log import event
 from .queue import TaskQueue
 
@@ -63,6 +64,16 @@ def run_one(task_type: str | None = None, *, db: Database | None = None) -> dict
                                                       default=str)[:4000]})
         event("task.done", task_id=task["id"], seconds=round(time.monotonic() - started, 2))
         return {"claimed": task["id"], "status": "done", "result": result}
+    except RateLimitError as exc:
+        # capacity problem, not a task defect: wait for the provider window
+        # instead of burning attempts toward parked-failed
+        queue.defer(task["id"], f"{type(exc).__name__}: {exc}")
+        memory.record_task_event(db, task["id"], "deferred",
+                                 {"limit_type": exc.limit_type,
+                                  "retry_after": exc.retry_after})
+        event("task.deferred", task_id=task["id"], limit_type=exc.limit_type,
+              retry_after=exc.retry_after)
+        return {"claimed": task["id"], "status": "deferred", "error": str(exc)}
     except Exception as exc:  # one bad task must never kill the workflow
         status = queue.fail(task["id"], f"{type(exc).__name__}: {exc}")
         memory.record_task_event(db, task["id"], "error",
@@ -86,6 +97,7 @@ def run_batch(limit: int = 20, task_type: str | None = None, *, db: Database | N
     immediate retries belong to the next run, so one bad task cannot spin this loop."""
     db = db or get_db()
     TaskQueue(db).requeue_stale()  # resume runs whose workflow died (checkpoint-fresh ones are safe)
+    TaskQueue(db).requeue_deferred()  # capacity may be back since the last run
     summary = {"done": 0, "failed": 0, "claimed": 0}
     seen: set[str] = set()
     for _ in range(limit):
@@ -97,5 +109,7 @@ def run_batch(limit: int = 20, task_type: str | None = None, *, db: Database | N
             break
         seen.add(task_id)
         summary["claimed"] += 1
-        summary["done" if outcome.get("status") == "done" else "failed"] += 1
+        status = outcome.get("status")
+        key = "done" if status == "done" else ("deferred" if status == "deferred" else "failed")
+        summary[key] = summary.get(key, 0) + 1
     return summary

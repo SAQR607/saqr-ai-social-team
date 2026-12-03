@@ -13,10 +13,12 @@ from .schemas import ContentBrief, OpportunityDecision
 class EditorialAgent(Agent):
     name = "وكيل التحرير والمحتوى"
     role = "يبني التقويم ويكتب الخطاف والنص الكامل ويلتزم بأعمدة العلامة واللهجتها"
+    # 4 of 9 skills: Groq free TPM = 8000 tokens/request and the full 9-skill
+    # prompt alone filled the window (HTTP 413 then 429 on every WRITE_AR).
+    # The other 5 skills still exist in the repo; add back when TPM allows.
     skills = (
-        "content-calendar", "hook-writer", "caption-writer", "educational-content-and-how-to",
-        "listicle-and-roundup", "storytelling-and-narrative", "interactive-content",
-        "cross-platform-repurposing", "content-recycling",
+        "content-calendar", "hook-writer", "caption-writer",
+        "educational-content-and-how-to",
     )
     task = "WRITE_AR"
 

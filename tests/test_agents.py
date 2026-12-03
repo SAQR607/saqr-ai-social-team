@@ -227,6 +227,80 @@ def test_schemas_coerce_the_shapes_production_models_actually_return():
     assert DirectorVerdict(approved=False).score == 0
 
 
+class _CaptureRouter:
+    """Records exactly what an agent would send - no network, no fake replies."""
+
+    def __init__(self, *, fail_large_once: bool = False) -> None:
+        self.calls: list[dict] = []
+        self.fail_large_once = fail_large_once
+
+    def complete_json(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.fail_large_once and len(self.calls) == 1:
+            from saqr_team.llm.router import RequestTooLargeError
+            raise RequestTooLargeError("HTTP 413 request exceeds the model token limit")
+        return ContentBrief(topic="t", objective="o", audience="a", hook="h",
+                            body="b", visual_spec="v")
+
+    def complete_text(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.fail_large_once and len(self.calls) == 1:
+            from saqr_team.llm.router import RequestTooLargeError
+            raise RequestTooLargeError("HTTP 413 request exceeds the model token limit")
+        return "نص"
+
+
+def test_ask_sends_compact_schema_within_token_budget(db):
+    from saqr_team.agents.brand import BRAND
+    from saqr_team.agents.editorial import EditorialAgent
+    from saqr_team.llm.budget import PROMPT_TOKEN_BUDGET, estimate_tokens
+
+    router = _CaptureRouter()
+    EditorialAgent(router=router, db=db).ask("اكتب موجز المحتوى", ContentBrief)
+    call = router.calls[0]
+    assert BRAND in call["system"]                      # mandatory context kept
+    assert "description" not in call["user"]            # compact schema: no prose schemas
+    assert "topic" in call["user"] and "visual_spec" in call["user"]  # fields kept
+    used = estimate_tokens(call["system"]) + estimate_tokens(call["user"])
+    assert used <= PROMPT_TOKEN_BUDGET                  # budget actually enforced
+
+
+def test_ask_compacts_to_mandatory_context_only_after_413(db):
+    from saqr_team.agents.brand import BRAND
+    from saqr_team.agents.editorial import EditorialAgent
+
+    router = _CaptureRouter(fail_large_once=True)
+    brief = EditorialAgent(router=router, db=db).ask("اكتب موجز المحتوى", ContentBrief)
+    assert brief.topic == "t"
+    assert len(router.calls) == 2                       # one reduced retry, not a loop
+    first, second = router.calls
+    assert "### مهارة" in first["system"]               # task context sent first
+    assert "### مهارة" not in second["system"]          # dropped only after 413
+    assert BRAND in second["system"]                    # mandatory never dropped
+
+
+def test_rate_limited_task_is_deferred_without_burning_attempts(db):
+    from saqr_team.llm.router import RateLimitError
+    from saqr_team.orchestrator.runner import HANDLERS
+
+    def boom(task, queue):
+        raise RateLimitError("all providers cooling", retry_after=30, limit_type="tokens")
+
+    HANDLERS["t_defer"] = boom
+    try:
+        queue = TaskQueue(db)
+        task_id = queue.add("t_defer")
+        out = run_one("t_defer", db=db)
+        assert out["status"] == "deferred"
+        task = queue.get(task_id)
+        assert task["status"] == "deferred"
+        assert task["attempts"] == 0                    # claim increment was undone
+        assert queue.requeue_deferred() == 1
+        assert queue.get(task_id)["status"] == "queued"  # next batch retries it
+    finally:
+        HANDLERS.pop("t_defer", None)
+
+
 def test_system_prompt_carries_brand_and_skills():
     from saqr_team.agents.facebook import FacebookAgent
 
