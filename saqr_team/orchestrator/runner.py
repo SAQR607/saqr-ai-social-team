@@ -93,23 +93,33 @@ def run_one(task_type: str | None = None, *, db: Database | None = None) -> dict
 
 
 def run_batch(limit: int = 20, task_type: str | None = None, *, db: Database | None = None) -> dict[str, Any]:
-    """Drain the queue up to `limit` tasks. A task is executed at most once per batch -
-    immediate retries belong to the next run, so one bad task cannot spin this loop."""
+    """Drain the queue up to `limit` tasks.
+
+    A task is counted by its FINAL state in this batch: one that failed on an
+    intermediate attempt and then succeeded is a success - its earlier failure
+    must neither fail the run nor stop the drain (run 47138158421: a recovered
+    daily_plan was counted failed and the break on the repeated task-id left
+    the freshly enqueued intel tasks undrained).
+    """
     db = db or get_db()
     TaskQueue(db).requeue_stale()  # resume runs whose workflow died (checkpoint-fresh ones are safe)
     TaskQueue(db).requeue_deferred()  # capacity may be back since the last run
-    summary = {"done": 0, "failed": 0, "claimed": 0}
-    seen: set[str] = set()
+    statuses: dict[str, str] = {}
     for _ in range(limit):
         outcome = run_one(task_type, db=db)
         if not outcome or outcome.get("claimed") is None:
             break
         task_id = outcome["claimed"]
-        if task_id in seen:
-            break
-        seen.add(task_id)
-        summary["claimed"] += 1
-        status = outcome.get("status")
-        key = "done" if status == "done" else ("deferred" if status == "deferred" else "failed")
-        summary[key] = summary.get(key, 0) + 1
+        previous = statuses.get(task_id)
+        statuses[task_id] = str(outcome.get("status") or "failed")
+        if previous is not None and statuses[task_id] != "done":
+            break  # the same task failed twice in a row - next run continues
+    summary: dict[str, Any] = {"done": 0, "failed": 0, "claimed": len(statuses)}
+    for status in statuses.values():
+        if status == "done":
+            summary["done"] += 1
+        elif status == "deferred":
+            summary["deferred"] = summary.get("deferred", 0) + 1
+        else:
+            summary["failed"] += 1
     return summary

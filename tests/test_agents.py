@@ -301,6 +301,37 @@ def test_rate_limited_task_is_deferred_without_burning_attempts(db):
         HANDLERS.pop("t_defer", None)
 
 
+def test_run_batch_counts_recovered_task_as_done_and_keeps_draining(db):
+    """Run 47138158421: daily_plan failed once then succeeded inside the same
+    batch - it was counted failed (failing the job) and the repeated-task break
+    left the freshly enqueued intel tasks undrained."""
+    from saqr_team.orchestrator.runner import HANDLERS
+
+    calls = {"flaky": 0}
+
+    def flaky(task, queue):
+        calls["flaky"] += 1
+        if calls["flaky"] == 1:
+            raise RuntimeError("transient provider blow-up")
+        return {"ok": True}
+
+    def fine(task, queue):
+        return {"ok": True}
+
+    HANDLERS["t_flaky"] = flaky
+    HANDLERS["t_fine"] = fine
+    try:
+        queue = TaskQueue(db)
+        queue.add("t_flaky")  # oldest: fails on attempt 1, succeeds on attempt 2
+        queue.add("t_fine")   # must still be drained afterwards
+        summary = run_batch(limit=10, db=db)
+        assert summary == {"done": 2, "failed": 0, "claimed": 2}
+        assert calls["flaky"] == 2
+    finally:
+        HANDLERS.pop("t_flaky", None)
+        HANDLERS.pop("t_fine", None)
+
+
 def test_system_prompt_carries_brand_and_skills():
     from saqr_team.agents.facebook import FacebookAgent
 
