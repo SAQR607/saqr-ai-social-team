@@ -36,7 +36,7 @@ class EditorialAgent(Agent):
             "حين يكون التعليمي، وبدون هاشتاجات (تُضاف لاحقاً).\n"
             "- visual_spec: ما يجب أن يظهر في الجرافيك (عنصر، تسلسل، ألوان بسيطة).\n"
             "- cta: دعوة واحدة أو نص فارغ.\n"
-            "- references: روابط حقيقية فقط، وإن لم تتوفر اتركها فارغة.",
+            "- references: روابط حقيقية فقط، وإن لم تتوفر اتركها فارغة."
             )
         brief = self.ask(prompt, ContentBrief)
         self._validate(brief)

@@ -282,6 +282,17 @@ def test_ask_compacts_to_mandatory_context_only_after_413(db):
     assert BRAND in second["system"]                    # mandatory never dropped
 
 
+def test_ask_rejects_tuple_prompt_from_trailing_comma(db):
+    """Editorial's prompt block had a trailing comma -> 1-tuple -> HTTP 400."""
+    from saqr_team.agents.editorial import EditorialAgent
+    from saqr_team.llm.router import RequestTooLargeError  # noqa: F401 (imports module)
+
+    router = _CaptureRouter()
+    agent = EditorialAgent(router=router, db=db)
+    with pytest.raises(TypeError, match="must be str"):
+        agent.ask(("line one",), ContentBrief)
+
+
 def test_rate_limited_task_is_deferred_without_burning_attempts(db):
     from saqr_team.llm.router import RateLimitError
     from saqr_team.orchestrator.runner import HANDLERS

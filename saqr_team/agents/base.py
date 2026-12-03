@@ -105,6 +105,11 @@ class Agent:
     def ask(self, user: str, schema: type[T], *, temperature: float = 0.4,
             task: str | None = None) -> T:
         """Validated structured output. Raises LLMError when every provider fails."""
+        # a trailing comma in a caller's prompt block makes it a 1-tuple, which
+        # serializes as content=[...] and is rejected by the provider (HTTP 400)
+        if not isinstance(user, str):
+            raise TypeError(f"{self.name}: prompt must be str, got {type(user).__name__} "
+                            "- check for a trailing comma in the prompt tuple/parens")
         # The schema travels with the INSTRUCTIONS (system), never in the task
         # data (user): Cloudflare glm-4.7-flash echoed a schema it found in the
         # user message straight back as its answer (3/3 attempts in production).
@@ -132,6 +137,9 @@ class Agent:
         return result
 
     def write(self, user: str, *, temperature: float = 0.7, task: str = "WRITE_AR") -> str:
+        if not isinstance(user, str):
+            raise TypeError(f"{self.name}: prompt must be str, got {type(user).__name__} "
+                            "- check for a trailing comma in the prompt tuple/parens")
         system = self.budgeted_system(user)
         try:
             return self.router.complete_text(
